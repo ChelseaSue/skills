@@ -3,7 +3,7 @@
 
 Content JSON (ws/docs/<what>_content.json, drafted by draft_docs.py, reviewed/extended by Claude):
   {"what": "strategy",
-   "placeholders": {"ＸＸＸＸＸ": "BBS_P519_V436", "XXXX": "BBS_P519_V436"},
+   "placeholders": {"ＸＸＸＸＸ": "DEMO_P001", "XXXX": "DEMO_P001"},
    "sections": [
      {"match": "(?i)^目的|purpose", "nth": 0,
       "blocks": [

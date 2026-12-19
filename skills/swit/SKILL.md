@@ -11,6 +11,7 @@ description: >
   无论用户说"做集成测试""SWE.5""软件集成测试用例/记录/报告""集成测试追溯矩阵""集成测试策略/指南""回归测试"
   "测组件接口/时序/状态机""调用覆盖率""software integration test from architecture"，还是问"做集成测试还缺什么输入"，
   都应使用本 skill。区分：sad-generator 产 SAD（本 skill 的输入）；swuv 是 SWE.4 单元验证（对标 SWDD）。
+  另有工作台调用模式：软件研发工作台的集成测试任务按任务文件执行，不提问。
 ---
 
 # 软件集成测试 SWE.5（SAD + 源码 → 策略/指南/用例/追溯/记录/报告）
@@ -37,10 +38,10 @@ SWE.3 详细设计 SWDD     ←→  SWE.4 单元验证（swuv）
 ## 第 0 步 — 输入确认（缺什么就停下来问，不静默降级）
 
 1. **SAD**：`.docx`（CodeBeamer 导出或 Word 编写）或 sad-generator 的 `.md`；`.doc` 自动转换。没有 SAD → 用 AskUserQuestion：先跑 sad-generator（推荐）或停止。不得从源码反推架构锚点冒充 SAD。
-2. **项目配置** `swit_project.json`（`swit.py init` 生成骨架；完整示例 `assets/examples/bbs_p519_v436.swit_project.json`）：项目名/版本/作者、SAD 路径、模板目录、组件↔源码目录、include、目标机 map、环境差异说明、KPI。
+2. **项目配置** `swit_project.json`（`swit.py init` 生成骨架；完整示例 `assets/examples/demo_p001.swit_project.json`）：项目名/版本/作者、SAD 路径、模板目录、组件↔源码目录、include、目标机 map、环境差异说明、KPI。
 3. **模板目录**：按文档编号通配定位（`AU-QR-R&D-052*` 等），同目录多版本取最高版本；`.doc/.xls` 经 Word/WPS COM 或 LibreOffice 自动转换。
 4. **回归**：必须拿到上一轮测试记录 xlsx；可选 `--svn r1:r2` / `--git a..b` / `--changed-files` 与缺陷清单。
-5. **语言**：`content_language` en / zh / bilingual，按公司实例惯例（BBS 实例为英文）。
+5. **语言**：`content_language` en / zh / bilingual，按公司实例惯例（示例项目为英文）。
 
 ## 工作流
 
@@ -60,7 +61,7 @@ python $S/swit.py check   --project $P --mode full --round 1
 回归：`regress --previous <上一轮记录.xlsx> --round R1 [--svn ...]` → `run --round R1 --selection --ceedling` → `build --mode regression --rounds 1 R1` → `check --mode regression --rounds 1 R1`。
 
 ### 1. ingest（SAD 解析）
-`--summary` 看五类锚点计数与告警。规则按**双语章节标题**匹配（不按章节号），默认规则 `assets/sad_profiles/aspice_sad.json`，项目差异放 `sad.extra_anchors` / `sad.profile_overrides`（BBS 的 BSW、SW Design Limitations、Watchdog、Memory 即为示例）。
+`--summary` 看五类锚点计数与告警。规则按**双语章节标题**匹配（不按章节号），默认规则 `assets/sad_profiles/aspice_sad.json`，项目差异放 `sad.extra_anchors` / `sad.profile_overrides`（示例配置里的 BSW、SW Design Limitations、Watchdog、Memory 即为示例）。
 - 架构 ID 原样取自 SAD；没有 ID 的条目报 `NO-ID`，**绝不编造**。
 - RTE/胶水头里的 `#define 别名 真名` 自动解析，否则跨组件调用会被误判为外部调用。
 - **图优先读源码**：PlantUML/Mermaid 源码直接解析；只有图片时（`IMAGE-ONLY`）由 Claude 读 `ws/sad/images/*.png` 与 `diagram_hints`（Visio 形状文字）转写到 `ws/sad/arch_supplement.json`（格式见 assets），`verified:false` 直到人工确认；并建议上游 SAD 附带图源码。
@@ -79,6 +80,26 @@ python $S/swit.py check   --project $P --mode full --round 1
 
 ### 5. build / check
 `build` 按模式出交付物：xlsx 克隆模板（按表头文字定位列、下拉值取模板数据验证）、docx 按标题替换章节正文并复用模板表格；活文档（050/056/052/022）在上一版上更新并追加修订记录。`check` 是发布门禁：草稿、【TBD】/人工填写残留、锚点无用例、NA 误用、SWE.6 用例判 Pass、回归轮输出了 236 等都会 FAIL。full/sad-change 正式构建成功后自动冻结基线。
+
+## 工作台调用模式（验证任务）
+
+**适用**：软件研发工作台「验证 → 软件集成测试」的任务（IT-xxx）。调用方给出任务文件（路径写在提示里），字段：
+- `project_file`：`swit_project.json`，工作台已写好 `project`（名称、版本、人员）、`sad.path`、`templates.dir`、`sources.root`、
+  `sources.component_dirs`（脚本匹配 + 人工选择）、`scope.components`、`target.map_file`、`content_language`、`workspace`、`output.dir`；
+- `mode`：工作台用 `status` 判定的模式，回归时为 `regression`；`deliverables_due`：本模式应出的交付物；
+- `regression`：回归时的 `previous`（上一轮 236 / 237 记录）、`range`（git 区间，可为空）、`defects`（缺陷清单，可为空）；
+- `build_command`：工程编译命令；`out_of_scope`：本次不纳入集成、在边界打桩的组件。
+
+与上面工作流的区别：
+- **第 0 步不提问**：输入已由人在工作台确认。工作台写好的键不要改；`include_dirs` / `defines` / `environment_difference` / `kpi`
+  等按工程实际补全（编译参数从 `build_command` 或工程文件取）。缺的人工决策项照常写【TBD】，在 `notes` 里列出。
+- 先跑 `status` 核对模式：与任务文件不同时以 `status` 为准（回归除外），在 `notes` 里说明。
+- 按模式跑完工作流直到 `build` 和 `check`；不修改被测源码和 SAD，工作区以外的文件都不要改。
+- 用例文本、测试代码照常由你写；测试失败如实记录，不要为了通过修改期望值。
+
+**完成后**按调用方给的 JSON 返回：`mode`、`rounds`（build / check 用到的轮次）、`summary`、`cases`
+（total / executed / passed / failed / na）、`function_coverage`、`call_coverage`（0～1，没有采集给 null）、`resources`、
+`failures`、`na`（`id` / `title` / `why`）、`notes`。工作台随后自己检查交付物是否齐全，并重跑一次 `check`。
 
 ## 硬性规则
 
@@ -109,4 +130,4 @@ python $S/swit.py check   --project $P --mode full --round 1
 | `references/deliverables.md` | 七份交付物的数据来源、计数口径、模板定位、docx 内容 JSON 格式 |
 | `references/regression.md` | 回归选择规则、输入记录格式、轮次命名 |
 | `references/review-checklist.md` | 发布前自检项与过程规范对应 |
-| `assets/` | 配置默认值/骨架/BBS 示例、case_text / arch_supplement / defects 示例、host 头 |
+| `assets/` | 配置默认值/骨架/示例项目、case_text / arch_supplement / defects 示例、host 头 |

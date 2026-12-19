@@ -14,7 +14,7 @@
 
 ## 文件名
 
-`output.names`（默认按 BBS 实例）：`{project}-Software Integration Test Cases.xlsx`、`…Test Records_{round}.xlsx`、`…Regression Test Records_{round}.xlsx`、`…Test Report_{round}.xlsx`、`…Trace the matrix-SWE.5.xlsx`、策略/指南 docx。轮次：首轮 `1`、执行轮 `2…`、回归轮 `R1…`。
+`output.names`（默认按公司实例）：`{project}-Software Integration Test Cases.xlsx`、`…Test Records_{round}.xlsx`、`…Regression Test Records_{round}.xlsx`、`…Test Report_{round}.xlsx`、`…Trace the matrix-SWE.5.xlsx`、策略/指南 docx。轮次：首轮 `1`、执行轮 `2…`、回归轮 `R1…`。
 
 ## 计数口径（rounds.py，所有文档共用）
 

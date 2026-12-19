@@ -11,7 +11,7 @@
 | `id_table` | CodeBeamer 导出的 docx | 标题后紧跟 2 列表，首格 `XXX_ID:`（如 `SWAD_ID: SWAD-47660`）；`Upstream/Downstream References (n)` 段落后的表是上下游引用 |
 | `heading` | sad-generator md、手写 Word | ID 从标题文字里按 `id_regex` 找；没有就是 `NO-ID`（不编造） |
 
-CodeBeamer 导出的特点（BBS 实例）：Heading 3–8 为条目，标题号是文字（`9.1.1.4.1 1 DADC_vidInit`，多出的序号会被剥掉）；同一层级的接口有的挂在「Components APIs」下（H7），有的直接挂在组件下（H6）——所以**接口按「Syntax:」行识别，不按层级**。
+CodeBeamer 导出的特点（公司实例）：Heading 3–8 为条目，标题号是文字（`9.1.1.4.1 1 DADC_vidInit`，多出的序号会被剥掉）；同一层级的接口有的挂在「Components APIs」下（H7），有的直接挂在组件下（H6）——所以**接口按「Syntax:」行识别，不按层级**。
 
 ## 锚点分类（全部按双语标题正则，见 `assets/sad_profiles/aspice_sad.json`）
 

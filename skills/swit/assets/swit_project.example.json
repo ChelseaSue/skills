@@ -1,5 +1,5 @@
 {
-  "_comment": "swit project configuration - one per project, normally <project>/swit/swit_project.json. Relative paths resolve against this file. Defaults: assets/swit_project.defaults.json; full BBS example: assets/examples/bbs_p519_v436.swit_project.json.",
+  "_comment": "swit project configuration - one per project, normally <project>/swit/swit_project.json. Relative paths resolve against this file. Defaults: assets/swit_project.defaults.json; full example: assets/examples/demo_p001.swit_project.json.",
   "project": {
     "name": "【TBD-项目名，如 ABC_P001】",
     "software_name": "【TBD-软件名】",

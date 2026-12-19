@@ -80,7 +80,7 @@ def slots_from_model(model, prj: Project):
 
 
 def _owner(anchor, model):
-    """Component that owns a dynamic behaviour: '... - ABBSM Component' style names, else ''."""
+    """Component that owns a dynamic behaviour: '... - AMAIN Component' style names, else ''."""
     shorts = {c['short'] for c in model['components']}
     for tok in re.findall(r'[A-Za-z][A-Za-z0-9_]+', anchor['name']):
         if tok in shorts:
