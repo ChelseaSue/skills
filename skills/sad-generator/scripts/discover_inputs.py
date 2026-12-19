@@ -55,6 +55,7 @@ EXPECTED = {
                      "找到即说明这是棕地项目：第 4.5 步架构对账必做，否则文档从第一版起就与代码漂移；"
                      "找不到则按绿地项目从 SRS 正向推导"),
     "sad_template": ("软件架构模板 AU-QR-R&D-032", "必需：最终 docx 的格式基底（.doc 会自动转 .docx）"),
+    "sad_trace_template": ("044 软件架构设计追溯矩阵模板", "可选：输出追溯矩阵 xlsx 时需要"),
     "comm_matrix":  ("通信矩阵 (CAN/LIN)", "强烈建议：时序图标注真实信号名/报文ID/收发方向（第 9 章）"),
     "system_req":   ("系统需求文档", "可选：追溯链上游参考、术语/参考文献核对"),
     "product_req":  ("产品需求文档", "可选：系统简介、软件特性核对"),
@@ -64,9 +65,29 @@ EXPECTED = {
 }
 
 
+# Traceability-matrix templates (AU-QR-R&D-056 requirements / 044 architecture / 042 detailed design). Their names
+# hold 软件需求 / 软件架构 too, so the keyword categories would file them as the SRS or the SAD template; they are
+# picked out first. The one this skill fills becomes sad_trace_template; the other two are ignored.
+TRACE_KINDS = (("056", ("软件需求", "software requirement")), ("044", ("软件架构", "software architecture")),
+               ("042", ("详细设计", "detailed design")))
+
+
+def trace_template(name):
+    """'056' / '044' / '042' when the file name is a traceability-matrix template, else None."""
+    if not ("追溯" in name or "traceability" in name):
+        return None
+    for code, words in TRACE_KINDS:
+        if code in name or any(w in name for w in words):
+            return code
+    return None
+
+
 def classify(path):
     d = os.path.dirname(path).lower()
     name = os.path.basename(path).lower()
+    trace = trace_template(name)
+    if trace:
+        return "sad_trace_template" if trace == "044" else None
     for cat, (dir_kw, name_kw) in CATEGORIES:
         if any(k.lower() in name for k in name_kw) or any(k.lower() in d for k in dir_kw):
             return cat
@@ -87,7 +108,37 @@ def is_code_marker(fname):
     return f in CODE_MARKERS or os.path.splitext(f)[1] in CODE_MARKER_EXTS
 
 
+AUTOSAR_DIRS = {"ecum", "bswm", "comm", "com", "pdur", "dcm", "dem", "nvm", "memif", "linif", "canif", "rte"}
+
+
+def autosar_hints(root):
+    """Evidence that the project uses AUTOSAR: ARXML files, RTE sources, BSW module directories.
+
+    This feeds the step-2 scope decision "does the project have an AUTOSAR requirement?", which decides
+    whether 7.2 uses the AUTOSAR layer model (references/autosar-layering.md) or the generic one.
+    """
+    arxml, rte, bsw_dirs = [], [], set()
+    for dirpath, dirnames, files in os.walk(root):
+        if any(seg.startswith(".") for seg in dirpath.split(os.sep)):
+            continue
+        for d in dirnames:
+            if d.lower() in AUTOSAR_DIRS:
+                bsw_dirs.add(d)
+        for f in files:
+            fl = f.lower()
+            if fl.endswith(".arxml"):
+                arxml.append(os.path.relpath(os.path.join(dirpath, f), root))
+            elif fl.startswith("rte") and fl.endswith((".c", ".h")):
+                rte.append(os.path.relpath(os.path.join(dirpath, f), root))
+    return {"arxml": arxml[:10], "arxml_count": len(arxml), "rte_files": rte[:10],
+            "bsw_module_dirs": sorted(bsw_dirs)}
+
+
 def main():
+    try:  # Windows consoles default to GBK and cannot print the status emoji
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
     ap = argparse.ArgumentParser()
     ap.add_argument("root")
     ap.add_argument("--json", action="store_true", help="print JSON only")
@@ -99,6 +150,7 @@ def main():
         sys.exit(1)
 
     found = {cat: [] for cat, _ in CATEGORIES}
+    found["sad_trace_template"] = []
     for dirpath, _, files in os.walk(root):
         if any(seg.startswith(".") for seg in dirpath.split(os.sep)):
             continue
@@ -112,8 +164,10 @@ def main():
             if cat:
                 found[cat].append(os.path.relpath(full, root))
 
+    hints = autosar_hints(root)
     result = {"root": root, "found": found,
-              "missing": [c for c in EXPECTED if not found.get(c)]}
+              "missing": [c for c in EXPECTED if not found.get(c)],
+              "autosar_hints": hints}
 
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -135,6 +189,16 @@ def main():
             print(f"  ❌ {label} —— {note}")
     if not any_missing:
         print("  （预期文件级输入均已找到）")
+
+    if hints["arxml_count"] or hints["rte_files"] or len(hints["bsw_module_dirs"]) >= 3:
+        print("\n=== AUTOSAR 迹象（第 2 步范围决定“是否有 AUTOSAR 需求”的证据）===")
+        if hints["arxml_count"]:
+            print(f"  · ARXML {hints['arxml_count']} 个，例：{', '.join(hints['arxml'][:3])}")
+        if hints["rte_files"]:
+            print(f"  · RTE 源文件，例：{', '.join(hints['rte_files'][:3])}")
+        if hints["bsw_module_dirs"]:
+            print(f"  · BSW 模块目录：{', '.join(hints['bsw_module_dirs'])}")
+        print("  → 若确认采用 AUTOSAR，7.2 分层架构按 references/autosar-layering.md 设计")
 
     print("\n=== 注意：以下是 SAD 模板要求、但通常无文件可扫的“设计决策类”输入 ===")
     print("  （这些不会被目录扫描发现，需在缺口提示里向用户点出，详见 references/input-checklist.md）")

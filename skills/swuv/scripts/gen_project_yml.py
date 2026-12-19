@@ -69,10 +69,7 @@ TEMPLATE = """---
         - -Wno-attributes
         - -fno-common
 {compile_flags}
-    :link:
-      :*:
-{link_flags}
-
+{link_section}
 :unity:
   :defines:
     - UNITY_INCLUDE_DOUBLE
@@ -147,9 +144,13 @@ def main() -> int:
     treat = '\n'.join(f'    {k}: {v}' for k, v in (spec.get('cmock_treat_as') or {}).items())
     cflags = '\n'.join(f'        - {f}' for f in spec.get('compile_flags', []))
     lflags = '\n'.join(f'        - {f}' for f in spec.get('link_flags', []))
+    # Ceedling 1.1.7 rejects an empty `:link: :*:` (null) at config validation, so the block is
+    # emitted only when there is at least one link flag.
+    link_section = ('    :link:\n      :*:\n' + lflags + '\n') if lflags else ''
     out_dir.mkdir(parents=True, exist_ok=True)
     target.write_text(TEMPLATE.format(component=spec.get('component', ''), includes=includes,
-                                      defines=defines, treat_as=treat, compile_flags=cflags, link_flags=lflags),
+                                      defines=defines, treat_as=treat, compile_flags=cflags,
+                                      link_section=link_section),
                       encoding='utf-8', newline='\n')
     print(f'wrote {target} ({len(rel)} include dirs, {len(spec.get("defines", []))} defines)')
     for d in dropped:

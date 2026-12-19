@@ -11,6 +11,11 @@ md 阶段只写源码不渲染；出 docx 时 `render_diagrams.py` 把每块渲�
   skinparam SequenceGroupBackgroundColor transparent
   ```
 - **PlantUML 消息标签换行用 `\n`，不要用 `<br/>`**（`<br/>` 会被当纯文本渲染）。
+- **participant / actor 的显示名一律加引号**：写 `participant "整车" as VEH`，不要写不带引号的形式。
+  旧版 plantuml 容忍不带引号的非 ASCII 名，1.2025 起会报 `Some diagram description contains errors`，
+  且**仍然输出一张 PNG**——那是一张画着错误信息的图。所以渲染完不能只看"图数对不对"，必须看有没有 WARN。
+- Windows 上 plantuml/mmdc 通常是 `.cmd`/`.bat` 包装，Python 3.13 起不再按裸名执行；
+  `render_diagrams.py` 已改为先用 `shutil.which()` 解析全路径，并以 UTF-8 解码工具输出。
 - 中文标签直接写（plantuml 支持中文）；箭头标注的 CAN 信号用真实名，取自 `parse_can_matrix.py`。
 - 每张图下方用一行注明它**覆盖的需求**：`> 覆盖：<PREFIX>_SRS_XXX_001~007`（前缀随本项目 SRS），喂给 `trace_check.py`。
 
@@ -37,6 +42,11 @@ md 阶段只写源码不渲染；出 docx 时 `render_diagrams.py` 把每块渲�
 同层模块确需协作时，机制要在 7.2 里写明（信号总线 / 事件总线 / 回调 / 对方公开接口），不能默许直接互调。
 
 ### 层的选择
+
+> **有 AUTOSAR 需求的项目不用本节骨架**，改按 `references/autosar-layering.md`：RTE 以上“产品应用 SWC /
+> 平台应用 SWC”两档，RTE 以下 BSW 栈 / OS 栈（AOAL）/ CDD 栈（Server + IF）/ MCAL（或 AMAL），横切 Library；
+> 主图用 `scripts/draw_autosar_arch.py` 出版面图，PlantUML 只写层间依赖块。
+> 多项目产品线需要画客户适配层、配置栏时，见 `references/product-line-config.md` 第 3 节；配置栏不要画成横跨所有层。
 
 层数、层名、有哪些层**完全由项目定**，下面是嵌入式 MCU 项目常见的一套，按需增删：
 

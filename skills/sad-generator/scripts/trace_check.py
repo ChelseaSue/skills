@@ -35,6 +35,7 @@ import json
 import os
 import re
 import sys
+from pathlib import PurePath
 
 REQ_DEFAULT = r"[A-Z0-9]+_SRS_[A-Z0-9]+_[0-9]+"
 SYSREQ = r"SR-[0-9]{2}-[0-9]{3}"
@@ -150,7 +151,10 @@ def code_modules(root, exclude=()):
         rel = os.path.relpath(dirpath, root)
         # match exclusions against whole path segments — a substring test would let "OS" swallow
         # "Service/OSIF", which is exactly the kind of silent over-exclusion that hides drift.
-        segs = {s.lower() for s in rel.replace("\\", "/").split("/")}
+        # Split with PurePath, not by normalising backslashes: on POSIX a backslash is a legal
+        # filename character, so a directory named "weird\name" must stay ONE segment there while
+        # "Service\OSIF" must be TWO on Windows. PurePath applies the right rule per platform.
+        segs = {s.lower() for s in PurePath(rel).parts}
         if rel == "." or any(x.lower() in segs for x in exclude):
             continue
         if any(f.lower().endswith(SRC_EXT) for f in filenames):

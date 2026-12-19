@@ -120,6 +120,23 @@ def apply_numbering_to_paragraph(para, num_id, ilvl):
     pPr.insert(0, numPr)
 
 
+def _png_for(img_dir, module_name, suffix):
+    """PNG whose name ends in `_{suffix}.png`, preferring the module prefix.
+
+    extract_diagrams.py derives its filename prefix from the document name
+    (OXY_SWC_SCN_..._EN.md -> "SCN") while the module directory may be called
+    something else ("SWC_SCN"), so a strict "{dir}_{suffix}.png" lookup drops
+    the static and dynamic diagrams without any error - the block just stays a
+    code block.  An unambiguous suffix match is used as the fallback; if
+    several files match, nothing is returned rather than guessing.
+    """
+    exact = img_dir / f"{module_name}_{suffix}.png"
+    if exact.exists():
+        return exact
+    matches = sorted(img_dir.glob(f"*_{suffix}.png"))
+    return matches[0] if len(matches) == 1 else None
+
+
 def find_matching_png(module_dir, block_type, block_content, block_context_before):
     """Find the matching PNG for a mermaid/plantuml code block."""
     img_dir = module_dir / "img"
@@ -130,14 +147,14 @@ def find_matching_png(module_dir, block_type, block_content, block_context_befor
 
     # Strategy 1: Check if it's a Static Diagram (flowchart LR or contains "subgraph")
     if block_type == "mermaid" and ("flowchart LR" in block_content or "flowchart RL" in block_content):
-        png = img_dir / f"{module_name}_Static_Diagram.png"
-        if png.exists():
+        png = _png_for(img_dir, module_name, "Static_Diagram")
+        if png is not None:
             return png
 
     # Strategy 2: Check if it's a Dynamic Behavior (plantuml/puml)
     if block_type in ("plantuml", "puml"):
-        png = img_dir / f"{module_name}_Dynamic_Behavior.png"
-        if png.exists():
+        png = _png_for(img_dir, module_name, "Dynamic_Behavior")
+        if png is not None:
             return png
 
     # Strategy 3: Look at context before the block for function name
@@ -168,8 +185,8 @@ def find_matching_png(module_dir, block_type, block_content, block_context_befor
 
     # Strategy 5: Static diagram with flowchart TB
     if block_type == "mermaid" and "Static Diagram" in block_context_before[-500:]:
-        png = img_dir / f"{module_name}_Static_Diagram.png"
-        if png.exists():
+        png = _png_for(img_dir, module_name, "Static_Diagram")
+        if png is not None:
             return png
 
     return None
