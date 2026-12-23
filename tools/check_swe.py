@@ -179,6 +179,38 @@ Alice -> Bob: 测试
         counts = result["coverage"]["total"]
         self.assertEqual((counts["functions_hit"], counts["calls_hit"], counts["calls_total"]), (2, 1, 1))
 
+    def test_release(self):
+        """swit's delivery mode on the made-up template library: init / facts / build / check, the agent's part filled."""
+        sys.path.insert(0, str(SKILLS / "swit/scripts/release"))
+        import rutil
+        import sample
+        lib = sample.build(self.root)
+        jd = self.root / "job"
+        job = jd / "release_job.json"
+        def release(*args):
+            return self.script("swit/scripts/swit.py", "release", *args)
+        release("init", "--job-dir", jd, "--kind", "大版本", "--version", "V260101202", "--prev-ref", "main",
+                "--prev-commit", lib["prev_commit"], "--templates", lib["library"], "--repo", lib["repo"],
+                "--file", lib["hex"], "--out", jd / "out", "--prev-dir", lib["library"] / "大版本",
+                "--set", "app=A260101202")
+        release("facts", "--job", job)
+        content = jd / "release_content.json"
+        def fill(node, key=""):
+            if isinstance(node, dict):
+                return {k: fill(v, k) for k, v in node.items()}
+            if isinstance(node, list):
+                return [fill(v, key) for v in node]
+            if isinstance(node, str) and node.startswith(rutil.TODO):
+                if key == "transfer_type":
+                    return {"checked": ["变更"]}
+                return "Y-通过adopt" if key == "result" else "修复 DEF-12 风扇堵转不报故障"
+            return node
+        content.write_text(json.dumps(fill(json.loads(content.read_text(encoding="utf-8"))), ensure_ascii=False),
+                           encoding="utf-8")
+        release("build", "--job", job)
+        self.assertIn("PASS", release("check", "--job", job))
+        self.assertEqual(len(list((jd / "out").iterdir())), 4)
+
 
 if __name__ == "__main__":
     print(sys.platform, sys.executable, flush=True)
