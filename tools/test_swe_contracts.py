@@ -70,6 +70,74 @@ class Contract(unittest.TestCase):
             self.assertEqual((BASE / skill / "scripts/trace_common.py").read_bytes(),
                              (BASE / "sad-generator/scripts/trace_common.py").read_bytes(), skill)
 
+    # ---------------------------------------------------------- srs-generator: where a cover link comes from
+    SYSTEM = ("# 系统需求\n\n## 6 功能需求\n\n### 模块正常（SYS-0018）\n"
+              "初始化完成后周期检测，未检测到 TOUCH 模块故障（200ms 内 1 次）、SOSC 时钟监控异常（200ms 内累计 3 次）。\n\n"
+              "### CPU 故障（SYS-0020）\n初始化完成后自检一次：连续 3 次 ADC 数据转换时间 ≥2ms，设置 ErrSts_CAN=0x4。\n\n"
+              "标定要求（SYS-0058）\n加热场景下的温度补偿需重新标定。\n\n## 7 非功能需求\n")
+    REQS = ("# SRS\n\n**P-MCU-00006　运行期 MCU 安全监控**\n\n| 字段 | 值 |\n|---|---|\n| 需求ID | P-MCU-00006 |\n"
+            "| 标题 | 运行期 MCU 安全监控 |\n| 描述 | 周期监控 TOUCH 模块故障（200ms 内 1 次）与 SOSC 时钟监控异常（200ms 内累计 3 次）。 |\n"
+            "| 覆盖需求 | SYS-0018, SYS-0020, SYS-0099 |\n\n**P-HOD-00010　加热场景温度补偿**\n\n| 字段 | 值 |\n|---|---|\n"
+            "| 需求ID | P-HOD-00010 |\n| 标题 | 加热场景温度补偿 |\n| 描述 | 加热时按 MAT 温度对感应数据做温度补偿。 |\n"
+            "| 覆盖需求 | SYS-0058 |\n")
+
+    def sources(self, system, reqs, ok=True):
+        self.write("sys" + (".pdf" if system is None else ".md"), self.SYSTEM if system is None else system)
+        self.write("srs.md", reqs)
+        r = self.call("srs-generator", "check_trace_sources", "sys" + (".pdf" if system is None else ".md"),
+                      "srs.md", "--json", ok=ok)
+        return json.loads(r) if ok else r
+
+    def test_a_link_by_topic_only_is_listed_for_review_and_a_real_source_is_not(self):
+        """A requirement once linked a MCU monitoring requirement to an unrelated CPU self-test: such links share
+        no signal, value or rare term with their source and are listed for review."""
+        res = self.sources(self.SYSTEM, self.REQS)
+        self.assertEqual((res["system_sections"], res["requirements"]), (3, 2))   # a paragraph-titled one too
+        weak = {(w["req"], w["sys"]) for w in res["weak"]}
+        self.assertIn(("P-MCU-00006", "SYS-0020"), weak)
+        self.assertNotIn(("P-MCU-00006", "SYS-0018"), weak)
+        self.assertNotIn(("P-HOD-00010", "SYS-0058"), weak)
+        self.assertEqual(res["unknown"], [{"req": "P-MCU-00006", "sys": "SYS-0099"}])
+
+    def test_source_check_reads_a_word_converted_srs_and_never_reports_clean_over_nothing(self):
+        html = ("# SRS\n<table><tr><td colspan=\"2\">需求表</td></tr><tr><td>需求ID</td><td>P-MCU-00006</td></tr>"
+                "<tr><td>标题</td><td>运行期 MCU 安全监控</td></tr><tr><td>覆盖需求</td><td>SYS-0020</td></tr></table>\n")
+        res = self.sources(self.SYSTEM, html)
+        self.assertEqual((res["requirements"], res["links"]), (1, 1))
+        self.assertIn("没有解析到需求定义", self.sources(self.SYSTEM, "# SRS\n只有正文 P-MCU-00006\n", ok=False))
+        self.assertIn("不能核对", self.sources(None, self.REQS, ok=False))     # a PDF without a PDF reader
+
+    def test_the_matrix_warns_when_the_appendix_column_and_the_cover_fields_disagree(self):
+        import openpyxl
+        wb = openpyxl.Workbook()
+        wb.active.title = "封面Cover"
+        wb.active["A11"] = "追溯矩阵"
+        rv = wb.create_sheet("修订履历Revision History")
+        for c, v in zip("BCDEF", ("日期", "版本", "作者", "变更履历", "文档状态")):
+            rv[f"{c}4"] = v
+        for name in ("与系统需求正向Fwd", "与系统需求反向Bwd", "与系统架构正向Fwd", "与系统架构反向Bwd"):
+            ws = wb.create_sheet(name)
+            for c, v in zip("BCDEFG", ("序号", "左 ID", "左名称", "右 ID", "右名称", "备注")):
+                ws[f"{c}3"] = v
+            for c, v in zip("BCDEF", (1, "EX-1", "示例", "EX-2", "示例")):
+                ws[f"{c}4"] = v
+        wb.save(self.path / "056.xlsx")
+        req = "| 字段 | 值 |\n|---|---|\n| 需求ID | {0} |\n| 标题 | {1} |\n| 覆盖需求 | {2} |\n\n"
+        srs = (req.format("P_SRS_PWR_001", "休眠", "SR-01-001, SR-01-002")
+               + req.format("P_SRS_PWR_002", "唤醒", "SR-01-002")
+               + "| 系统需求 ID | 系统需求名称 | 软件需求 | 状态 |\n|---|---|---|---|\n"
+               + "| SR-01-001 | 电源管理 | {0} | ✅ |\n| SR-01-002 | 唤醒 | {1} | ✅ |\n")
+        for listed, warned in ((("P_SRS_PWR_001", "P_SRS_PWR_001, P_SRS_PWR_002"), []),
+                               (("P_SRS_PWR_001, P_SRS_PWR_002", "P_SRS_PWR_001"),
+                                ["SR-01-001 附录多列 P_SRS_PWR_002", "SR-01-002 附录漏列 P_SRS_PWR_002"])):
+            self.write("srs.md", srs.format(*listed))
+            res = json.loads(self.call("srs-generator", "build_trace_matrix", "srs.md", "--template", "056.xlsx",
+                                       "--out", "out.xlsx", "--json"))
+            got = [w for w in res["warnings"] if "附录「软件需求」列" in w]
+            self.assertEqual(len(got), len(warned), got)
+            for (rid, part), w in zip((x.split(" ", 1) for x in warned), sorted(got)):
+                self.assertTrue(w.startswith(rid) and part in w, w)
+
     def test_unit_ids(self):
         def table(rows):
             return "| Unit ID | Unit Name |\n|---|---|\n" + "".join(
