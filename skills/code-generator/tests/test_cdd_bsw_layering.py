@@ -40,8 +40,8 @@ class CddBswLayeringTest(unittest.TestCase):
     def _kinds(self, rel_c, c_body):
         write(os.path.join(self.code, rel_c), c_body)
         r = subprocess.run(
-            [sys.executable, CHECK, "--root", self.code, "--layers", self.layers, "--json"],
-            capture_output=True, text=True)
+            [sys.executable, "-X", "utf8", CHECK, "--root", self.code, "--layers", self.layers, "--json"],
+            capture_output=True, encoding="utf-8")
         return [v["kind"] for v in json.loads(r.stdout)["violations"]], r.returncode
 
     def test_bsw_including_cdd_is_peer_violation(self):

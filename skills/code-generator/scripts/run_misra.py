@@ -20,8 +20,11 @@ import re
 import shutil
 import subprocess
 import sys
+import sysconfig
+import tempfile
+from pathlib import Path
 
-MISRA_LINE_RE = re.compile(r"\[misra-c2012-(\d+)\.(\d+)\]")
+MISRA_LINE_RE = re.compile(r"\bmisra-c2012-(\d+)\.(\d+)\b")
 
 
 def have(tool):
@@ -39,19 +42,44 @@ def auto_inc_dirs(root):
     return sorted(incs)
 
 
-def run_cppcheck(root, extra_incs):
+def find_addon(spec_path: str | None) -> str | None:
+    if spec_path:
+        return spec_path if Path(spec_path).is_file() else None
+    exe = shutil.which('cppcheck')
+    if not exe:
+        return None
+    bindir = Path(exe).resolve().parent
+    prefix = bindir.parent
+    dirs = [prefix / 'share' / 'cppcheck', prefix, bindir, prefix / 'lib' / 'cppcheck']
+    # Debian/Ubuntu install add-ons under lib/<architecture>-linux-gnu.
+    multiarch = sysconfig.get_config_var('MULTIARCH')
+    if multiarch:
+        dirs.append(prefix / 'lib' / multiarch / 'cppcheck')
+    for directory in dirs:
+        candidate = directory / 'addons' / 'misra.py'
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def run_cppcheck(root, extra_incs, addon):
     incs = auto_inc_dirs(root)
     for e in extra_incs:
         p = e if os.path.isabs(e) else os.path.join(root, e)
         incs.append(p)
-    cmd = ["cppcheck", "--enable=style", "--addon=misra",
+    cmd = ["cppcheck", "--enable=style", f"--addon={Path(addon).resolve()}",
            "--suppress=missingIncludeSystem", "--inline-suppr",
            "--quiet", "--template={file}:{line}: {id}: {message}"]
     for i in incs:
         cmd.append(f"-I{i}")
     cmd.append(root)
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    return proc.stdout + proc.stderr
+    # cppcheck writes its CTU file list in cwd even for an absolute source root.
+    with tempfile.TemporaryDirectory(prefix="code_misra_") as workspace:
+        proc = subprocess.run(cmd, cwd=workspace, capture_output=True, text=True, errors="replace")
+    output = proc.stdout + proc.stderr
+    if proc.returncode or any(f": {tag}:" in output for tag in ("internalError", "addonError", "syntaxError")):
+        raise RuntimeError(output.strip() or f"cppcheck exit {proc.returncode}")
+    return output
 
 
 def parse(output):
@@ -61,8 +89,7 @@ def parse(output):
         if m:
             rule = f"{m.group(1)}.{m.group(2)}"
             findings.append({"rule": rule, "line": line.strip()})
-        elif "misra" in line.lower():
-            findings.append({"rule": "?", "line": line.strip()})
+
     return findings
 
 
@@ -88,6 +115,7 @@ def main():
     ap.add_argument("--root", required=True)
     ap.add_argument("--inc", action="append", default=[], help="extra include dir (repeatable)")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--misra-addon", help="explicit path to misra.py")
     args = ap.parse_args()
     root = os.path.abspath(args.root)
 
@@ -95,23 +123,32 @@ def main():
         msg = ("cppcheck 未安装。安装：sudo apt-get install -y cppcheck（自带 misra 插件）。\n"
                "本次退化为 gcc 语法/转换检查；conformance 报告请注明 MISRA 未过自动门禁。")
         gcc_out = gcc_fallback(root) if have("gcc") else "（gcc 也不可用，无法做任何自动检查）"
-        result = {"tool": "gcc-fallback", "cppcheck": False, "note": msg,
+        result = {"status": "not_run", "tool": "gcc-fallback", "cppcheck": False, "note": msg,
                   "misra_findings": [], "gcc_output": gcc_out}
         if args.json:
             print(json.dumps(result, ensure_ascii=False, indent=2))
         else:
             print("# MISRA 门禁\n  ⚠️ " + msg + "\n")
             print(gcc_out or "  （gcc 无输出，纯语法层面无报错）")
-        sys.exit(0)
+        sys.exit(2)
 
-    output = run_cppcheck(root, args.inc)
+    try:
+        addon = find_addon(args.misra_addon)
+        if not addon:
+            raise RuntimeError("misra.py not found: configure --misra-addon")
+        output = run_cppcheck(root, args.inc, addon)
+    except (OSError, RuntimeError) as exc:
+        result = {"tool": "cppcheck", "cppcheck": True, "status": "error",
+                  "error": str(exc), "misra_findings": [], "count": None}
+        print(json.dumps(result, ensure_ascii=False) if args.json else f"MISRA unavailable: {exc}")
+        sys.exit(2)
     findings = parse(output)
     by_rule = {}
     for f in findings:
         by_rule.setdefault(f["rule"], 0)
         by_rule[f["rule"]] += 1
 
-    result = {"tool": "cppcheck", "cppcheck": True,
+    result = {"tool": "cppcheck", "cppcheck": True, "status": "violations" if findings else "pass",
               "misra_findings": findings, "count": len(findings), "by_rule": by_rule}
 
     if args.json:

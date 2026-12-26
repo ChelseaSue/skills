@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Shared by the traceability-matrix scripts of srs-generator, sad-generator and swdd-generator (the file is the
-same in all three skills; each skill must work on its own, so it is copied, not imported across skills).
+"""Shared by the traceability-matrix scripts of SRS, SAD, SWDD and Code (the file is the
+same in all four skills; each skill must work on its own, so it is copied, not imported across skills).
 
 1. Markdown helpers: pipe tables, the two-column requirement tables of an SRS, ID ranges such as `X_001~007`.
 2. Filling a company traceability-matrix template (AU-QR-R&D-056 / 044 / 042 share one layout):
@@ -120,18 +120,21 @@ class Req:
 REQ_ID_KEY = r"^(需求\s*ID|Req(uirement)?\s*ID)"
 
 
-def parse_requirements(text: str) -> list[Req]:
+def parse_requirements(text: str, *, keep_duplicates=False) -> list[Req]:
     """Requirements of an SRS in either form: two-column tables (字段 | 值, one per requirement, as the SRS
     template has them) or one table with a 需求ID column and one row per requirement."""
     out: list[Req] = []
     seen = set()
     for header, rows in iter_tables(text):
         k = col(header, REQ_ID_KEY)
+        # Historical two-cell definition with the ID in the header itself.
+        if len(header) == 2 and k == 0 and is_id(plain(header[1])):
+            k = None
         if len(header) == 2 and k is None:                     # 字段 | 值
             pairs = rows if re.match(r"^(字段|field)", plain(header[0]), re.I) else [header] + rows
             kv = {plain(r[0]): (r[1] if len(r) > 1 else "") for r in pairs if r}
             rid = next((plain(v) for key, v in kv.items() if re.match(REQ_ID_KEY, key, re.I)), "")
-            if is_id(rid) and rid not in seen:
+            if is_id(rid) and (keep_duplicates or rid not in seen):
                 seen.add(rid)
                 title = next((plain(v) for key, v in kv.items() if re.match(r"^(标题|title)", key, re.I)), "")
                 out.append(Req(rid, title, kv))
@@ -141,10 +144,19 @@ def parse_requirements(text: str) -> list[Req]:
                 if k >= len(r):
                     continue
                 rid = plain(r[k])
-                if is_id(rid) and rid not in seen:
+                if is_id(rid) and (keep_duplicates or rid not in seen):
                     seen.add(rid)
                     kv = {plain(h): (r[j] if j < len(r) else "") for j, h in enumerate(header)}
                     out.append(Req(rid, plain(r[t]) if t is not None and t < len(r) else "", kv))
+    if not out:
+        # Trace-only imports may contain just field rows without a Markdown separator.
+        for line in text.splitlines():
+            row = split_row(line)
+            if len(row) == 2 and re.fullmatch(REQ_ID_KEY, plain(row[0]), re.I):
+                rid = plain(row[1])
+                if is_id(rid) and (keep_duplicates or rid not in seen):
+                    seen.add(rid)
+                    out.append(Req(rid, "", {"需求ID": rid}))
     return out
 
 
@@ -156,7 +168,7 @@ def field_of(req: Req, pattern: str) -> str:
 def parse_components(text: str) -> list[dict]:
     """[{id, name, impl}] from the table with a 组件ID column and a 实现需求 column."""
     for header, rows in iter_tables(text):
-        ci, ii = col(header, r"组件\s*ID|component\s*id"), col(header, r"实现需求|implements|覆盖需求")
+        ci, ii = col(header, r"组件\s*ID|component\s*id|模块\s*ID|module\s*id"), col(header, r"实现需求|implements|覆盖需求|^requirements?$")
         if ci is None or ii is None:
             continue
         ni = col(header, r"组件名|名称|name")

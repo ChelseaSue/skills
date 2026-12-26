@@ -52,3 +52,9 @@ python tools/check_swe.py
 检查脚本使用临时目录，包含中文及空格路径的 Word 嵌图、AUTOSAR 绘图、MISRA 实际检出及插件缺失、单元测试覆盖率和双组件集成测试。可用 `python tools/check_swe.py SWE.test_swit` 单独运行一项。SWDD 保留了在未安装 mmdc 时使用 npx 的行为，首次运行可能需要联网。
 
 对于旧工程，SWIT 的 `host --project <项目配置> yml --force` 会重新生成 project.yml 和 swit-gcovr.cfg。SWUV 使用 `gen_project_yml.py --spec <单元配置> --force` 更新。切换系统后应从干净的构建目录开始。集成覆盖率按本轮主机工程的 build/gcov 采集，`sources.root` 应包含受测组件的源码目录。
+
+## 追溯及增量回归
+
+在仓库根目录运行 `python tools/test_swe_contracts.py`，再运行 `python -m unittest discover -s skills/code-generator/tests`。前者覆盖 044 分配来源、SWDD 编号冻结、用例迁移、预期失效、误放行及无效版本差异。六个技能独立安装，SRS、SAD、SWDD、Code 的 trace_common.py 需要同步更新。上述检查可离线执行。实际 MISRA 检出、Ceedling 和 Word 嵌图另跑 `python tools/check_swe.py`。
+
+已发布项目首次切换时，用已确认的 SWDD 和 cases.json 作基线，不回写历史交付物。先备份并核对存量 Unit ID 与用例映射，缺失或有歧义的关系由项目确认。SWDD 更新按入口使用 check_units.py。SWUV 保留 cases.json 的 retired 部分及 case_text.json，初次导入无指纹的条目需要逐条复核。用新构建重新采集验证证据。只读检查或矩阵任务不进行迁移。

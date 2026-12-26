@@ -2,7 +2,7 @@
 """Merge hand-written case text (steps / expected / design method) into cases.json.
 
 gen_cases.py produces draft steps with 【待填具体取值】 placeholders, and
-reconcile_cases.py may renumber or rebuild cases.  The concrete values are
+reconcile_cases.py may add or rebuild cases.  The concrete values are
 therefore authored in a *separate* file keyed by what stays stable across
 those steps - the unit name plus the covered branch set - and merged in last:
 
@@ -64,14 +64,23 @@ def main() -> int:
         key = '/'.join(str(b) for b in case.get('covers_branches') or []) or 'whole'
         entry = dict(unit.get('*', {}))
         entry.update(unit.get(key, {}))
-        if not entry:
+        if not entry or not all(str(entry.get(field, "")).strip() for field in ("steps", "expected")):
             missing.append((case['case_id'], case['case_name'], key))
             continue
+        review = unit.get(key, {})
+        fp = case.get("fingerprint")
+        if case.get("text_status") == "stale" or case.get("reviewed_fingerprint"):
+            if not fp or review.get("reviewed_fingerprint") != fp or not all(
+                    review.get(k) for k in ("steps", "expected")):
+                missing.append((case["case_id"], case["case_name"], "review required: " + str(fp)))
+                continue
+            case["reviewed_fingerprint"] = fp
+        case["text_status"] = "filled"
         for f in FIELDS:
             if f in entry:
                 case[f] = entry[f]
         applied += 1
-    args.cases.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding='utf-8')
+    from case_registry import save
     print(f'{applied}/{len(doc["cases"])} cases updated')
     left = [c for c in doc['cases']
             if args.placeholder in (c.get('steps', '') + c.get('expected', ''))]
@@ -87,7 +96,10 @@ def main() -> int:
             if err:
                 bad_dm.append((c['case_name'], err))
                 print(f'  {c["case_name"]}: {err}')
-    return 1 if (missing or left or bad_dm) else 0
+    if missing or left or bad_dm:
+        return 1
+    save(args.cases, doc)
+    return 0
 
 
 if __name__ == '__main__':

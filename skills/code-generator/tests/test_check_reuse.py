@@ -37,8 +37,8 @@ class CheckReuseTest(unittest.TestCase):
     def _run(self, c_body):
         write(os.path.join(self.code, "Source/Service/FocCore/FocCore.c"), c_body)
         return subprocess.run(
-            [sys.executable, CHECK, "--root", self.code, "--layers", self.layers,
-             "--modules", self.spec, "--json"], capture_output=True, text=True)
+            [sys.executable, "-X", "utf8", CHECK, "--root", self.code, "--layers", self.layers,
+             "--modules", self.spec, "--json"], capture_output=True, encoding="utf-8")
 
     def test_reusable_including_project_specific_is_violation(self):
         r = self._run('#include "ProjOrch.h"\n')
@@ -63,8 +63,8 @@ class CheckReuseTest(unittest.TestCase):
     def test_no_modules_arg_keeps_old_behavior(self):
         write(os.path.join(self.code, "Source/Service/FocCore/FocCore.c"), '#include "ProjOrch.h"\n')
         r = subprocess.run(
-            [sys.executable, CHECK, "--root", self.code, "--layers", self.layers, "--json"],
-            capture_output=True, text=True)
+            [sys.executable, "-X", "utf8", CHECK, "--root", self.code, "--layers", self.layers, "--json"],
+            capture_output=True, encoding="utf-8")
         kinds = [v["kind"] for v in json.loads(r.stdout)["violations"]]
         self.assertNotIn("REUSE", kinds)
 

@@ -214,7 +214,7 @@ python3 scripts/scaffold_tree.py --spec <module_spec.json> --layers <layers.json
 ### 5. 核查（生成后必跑，作为门禁）
 ```bash
 # ① 跨层依赖核查：上层只依赖相邻下层/architecture_edges + 同层 + 横切层；向上或未声明跳层均报错
-python3 scripts/check_layering.py --root <代码根> --layers <layers.json>
+python3 scripts/check_layering.py --root <代码根> --layers <layers.json> --modules <module_spec.json>
 # ② MISRA 门禁（cppcheck 未装时先 `sudo apt-get install -y cppcheck`，自带 misra 插件）
 python3 scripts/run_misra.py --root <代码根>
 # ③（可选）主机侧编译烟雾测试：对纯逻辑/可打桩模块用 gcc 试编，快速抓语法/类型错
@@ -229,6 +229,8 @@ python3 scripts/run_misra.py --root <代码根>
 ```bash
 python3 scripts/conformance_check.py --root <代码根> --spec <module_spec.json> --layers <layers.json> --srs <srs.md>
 ```
+按变更的需求、接口及条件编译分支定位受影响的模块和测试。优先使用项目实际构建命令与宏，逐项报告骨架、实现、编译、测试、追溯检查的状态和证据。对失败项在授权范围内定位、修复、重跑，不能通过改预期或删除检查消除失败。`@implements` 只能证明存在引用。SRS 表按需求定义取 ID，兼容 SWRD 与旧格式。MISRA 返回码 2 表示未运行或工具失败，查明原因后可通过 `--misra-addon` 指定插件，禁止记成违规条数或通过。
+
 它聚合 check_layering / run_misra 结果、扫 `@implements` 追溯标注与 SRS 需求集求差、核对目录分层，输出一张
 **通过/未通过 + 证据**的报告。**这张清单是迭代护栏**：代码后续被改动后，重跑它就能判断是否仍符合 skill 设计要求。
 未通过项要么修代码、要么明确记为已知偏离。

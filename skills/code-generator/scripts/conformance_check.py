@@ -18,19 +18,24 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
+from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 IMPLEMENTS_RE = re.compile(r"@implements\s+([^\n*]+)")
 # Default requirement-id pattern is broad enough for common schemes across projects:
 #   PREFIX_SRS_001 / HOD_SRS_12 / SWREQ_45 / SR-123 / REQ-001 / [FR-7] ...
 # Override with --req-pattern '<regex with one capture group>' for project-specific id formats.
-DEFAULT_REQ_PATTERN = r"\b((?:[A-Z][A-Z0-9]{1,9}[-_])?(?:SRS|SWRS|SWREQ|REQ|SR|FR|NFR)[-_][A-Za-z0-9._]+)\b"
+DEFAULT_REQ_PATTERN = (r"(?<![A-Za-z0-9_.-])([A-Z][A-Z0-9]*-SWRD-[A-Z0-9_.-]+-\d{5}|"
+                       r"(?:[A-Z][A-Z0-9]{1,9}[-_])?(?:SRS|SWRS|SWREQ|REQ|SR|FR|NFR)[-_][A-Za-z0-9._-]+)"
+                       r"(?![A-Za-z0-9_.-])")
 DYNMEM_RE = re.compile(r"\b(malloc|calloc|realloc|free)\s*\(")
 
 
 def run_json(script, *cli):
-    cmd = [sys.executable, os.path.join(HERE, script), *cli, "--json"]
-    p = subprocess.run(cmd, capture_output=True, text=True)
+    cmd = [sys.executable, "-X", "utf8", os.path.join(HERE, script), *cli, "--json"]
+    p = subprocess.run(cmd, capture_output=True, encoding="utf8", errors="replace")
     try:
         return json.loads(p.stdout), p.returncode
     except json.JSONDecodeError:
@@ -56,11 +61,23 @@ def collect_implements(root):
     return ids
 
 
-def srs_req_ids(srs_path, req_re):
+def srs_definitions(srs_path, req_re):
     if not srs_path or not os.path.isfile(srs_path):
-        return set()
-    txt = open(srs_path, encoding="utf-8", errors="replace").read()
-    return set(req_re.findall(txt))
+        return []
+    from trace_common import parse_requirements
+    txt = Path(srs_path).read_text(encoding="utf-8-sig")
+    rows = parse_requirements(txt, keep_duplicates=True)
+    if rows:
+        return [r.id for r in rows]
+    if req_re.pattern != DEFAULT_REQ_PATTERN:
+        return req_re.findall(txt)
+    # Compact legacy lists use a single ID per line or a heading. Ignore upstream fields.
+    return [m.group(1) for line in txt.splitlines()
+            if (m := req_re.fullmatch(line.lstrip("# ").strip()))]
+
+
+def srs_req_ids(srs_path, req_re):
+    return set(srs_definitions(srs_path, req_re))
 
 
 def grep_dynmem(root):
@@ -135,6 +152,7 @@ def main():
     ap.add_argument("--root", required=True)
     ap.add_argument("--layers", required=True)
     ap.add_argument("--spec")
+    ap.add_argument("--misra-addon")
     ap.add_argument("--srs")
     ap.add_argument("--req-pattern", default=DEFAULT_REQ_PATTERN,
                     help="regex (one capture group) for requirement IDs; override for non-default schemes")
@@ -149,11 +167,12 @@ def main():
 
     checks = []
 
-    lay, _ = run_json("check_layering.py", "--root", root, "--layers", args.layers)
+    modules = ["--modules", args.spec] if args.spec else []
+    lay, layer_rc = run_json("check_layering.py", "--root", root, "--layers", args.layers, *modules)
     vc = lay.get("violation_count", -1)
     unmapped = lay.get("unmapped_files", [])
-    checks.append(("A-分层", "无向上/未声明跳层/平级依赖 include", vc == 0,
-                   f"违规 {vc} 条" + (f"；{lay['violations'][:3]}" if vc else "")))
+    checks.append(("A-分层", "无向上/未声明跳层/平级依赖 include", vc == 0 and layer_rc == 0,
+                   f"违规 {vc} 条" + (f"；{lay.get('violations', [lay.get('_raw', '')])[:3]}" if vc else "")))
     checks.append(("D-目录", "所有源文件均归层（无层外游离）", len(unmapped) == 0,
                    f"未归层 {len(unmapped)} 个" + (f"：{unmapped[:5]}" if unmapped else "")))
 
@@ -169,21 +188,27 @@ def main():
     checks.append(("B-模块化", "无裸 extern 全局变量（跨模块共享走访问函数/总线）", len(extern) == 0,
                    f"命中 {len(extern)} 处" + (f"：{extern[:3]}" if extern else "")))
 
-    mis, _ = run_json("run_misra.py", "--root", root)
-    if mis.get("cppcheck"):
+    addon = ["--misra-addon", args.misra_addon] if args.misra_addon else []
+    mis, rc = run_json("run_misra.py", "--root", root, *addon)
+    if mis.get("status") == "not_run":
+        checks.append(("E-MISRA", "自动检查未运行", False, mis["note"]))
+    elif mis.get("status") in ("pass", "violations") and rc in (0, 1):
         mc = mis.get("count", -1)
-        checks.append(("E-MISRA", "cppcheck misra 违规清零/已 deviation", mc == 0,
+        checks.append(("E-MISRA", "cppcheck misra 违规清零/已 deviation", mc == 0 and rc == 0,
                        f"违规 {mc} 条" + (f"；by_rule={mis.get('by_rule')}" if mc else "")))
     else:
-        checks.append(("E-MISRA", "cppcheck 未装：MISRA 走人工核查", None,
-                       "cppcheck 不可用，自动门禁未运行（见报告说明）"))
+        checks.append(("E-MISRA", "工具执行失败", False, mis.get("error", mis.get("_raw", "unknown"))))
 
     dyn = grep_dynmem(root)
     checks.append(("E-内存", "无动态内存 malloc/free/...", len(dyn) == 0,
                    f"命中 {len(dyn)} 处" + (f"：{dyn[:3]}" if dyn else "")))
 
     impl_ids = collect_implements(root)
-    req_ids = srs_req_ids(args.srs, req_re)
+    definitions = srs_definitions(args.srs, req_re)
+    req_ids = set(definitions)
+    duplicates = [key for key, n in Counter(definitions).items() if n > 1]
+    if duplicates:
+        checks.append(("F-追溯", "需求 ID 重复", False, str(duplicates[:10])))
     if req_ids:
         uncovered = sorted(req_ids - impl_ids)
         orphans = sorted(impl_ids - req_ids)
@@ -191,6 +216,8 @@ def main():
                        f"未覆盖 {len(uncovered)}：{uncovered[:10]}"))
         checks.append(("F-追溯", "无指向不存在需求的孤儿 @implements", len(orphans) == 0,
                        f"孤儿 {len(orphans)}：{orphans[:10]}"))
+    elif args.srs:
+        checks.append(("F-追溯", "SRS 不存在或未解析到需求定义", False, args.srs))
     else:
         checks.append(("F-追溯", "需提供 --srs 才能核对追溯", None,
                        f"已收集 @implements {len(impl_ids)} 个，但无 SRS 求差"))
