@@ -191,7 +191,9 @@ def main():
     addon = ["--misra-addon", args.misra_addon] if args.misra_addon else []
     mis, rc = run_json("run_misra.py", "--root", root, *addon)
     if mis.get("status") == "not_run":
-        checks.append(("E-MISRA", "自动检查未运行", False, mis["note"]))
+        # cppcheck not installed: not run, not failed (user decision 2026-12-26); a tool that ran and broke
+        # (no misra addon, internal error) still fails below
+        checks.append(("E-MISRA", "MISRA 自动检查未运行（cppcheck 未安装）", None, mis["note"]))
     elif mis.get("status") in ("pass", "violations") and rc in (0, 1):
         mc = mis.get("count", -1)
         checks.append(("E-MISRA", "cppcheck misra 违规清零/已 deviation", mc == 0 and rc == 0,

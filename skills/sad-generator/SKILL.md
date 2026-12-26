@@ -217,7 +217,6 @@ python3 scripts/layer_check.py --sad <sad.md> --emit-layers <layers.json>       
 
 正文照 Markdown 转换，标题编号沿用正文里手写的编号。`docx_builder.py` 与 srs-generator 的同名文件必须一致，`template_shell.py` 与 srs-generator、swdd-generator 的同名文件必须一致；公司模板本身不随 skill 发布。
 要修一份以前按模板生成的 docx 的编号，单独跑 `python3 scripts/fix_heading_numbering.py <file.docx>`。
-与 044 矩阵共用组件表“实现需求”和文末“实现组件”表的显式分配。仅提及 ID 不计覆盖。提供 SRS 后解析到零条、缺组件表或存在未知目标时，先检查格式和输入，不能把待分配项当作已实现。对生成或修改的部分再逐项核对职责、接口提供者与使用者、单位、状态和时序预算，说明影响的 SWAD ID 及需复核的 SWIT 用例。两张表说法不一致时列出差异并按来源核实。只整理矩阵时只转录。
 
 **两个门禁都必须跑通**（需求 ID 前缀随 SRS，脚本默认前缀无关，自动识别常见写法）：
 - `trace_check.py --reverse`：未覆盖需求为 0，且无"来历不明"的组件（实现需求列留空的）。
@@ -226,6 +225,8 @@ python3 scripts/layer_check.py --sad <sad.md> --emit-layers <layers.json>       
   项目若有**层内网关**（如 OS 适配组件被同层依赖），用 `--same-layer-allow <组件ID>` 声明为豁免。
 AUTOSAR 项目的服务层网关是 Com/PduR 组件与 NvM 组件（被 Dcm/Dem/BswM 依赖），同样用该参数声明。
 不通过就回第 5 步改，别带病出 docx——一旦转成 Word 分发，错误架构就开始被人照着写代码了。
+
+与 044 矩阵共用组件表“实现需求”和文末“实现组件”表的显式分配。仅提及 ID 不计覆盖。提供 SRS 后解析到零条、缺组件表或存在未知目标时，先检查格式和输入，不能把待分配项当作已实现。对生成或修改的部分再逐项核对职责、接口提供者与使用者、单位、状态和时序预算，说明影响的 SWAD ID 及需复核的 SWIT 用例。两张表说法不一致时列出差异并按来源核实。只整理矩阵时只转录。
 
 用户要追溯矩阵时（"出追溯矩阵""按 044 模板生成"），在两个门禁通过后从 SAD Markdown 生成：
 ```bash

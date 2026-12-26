@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 import datetime as _dt
 import re
+from html.parser import HTMLParser
 from dataclasses import dataclass, field
 
 FIRST_ROW = 4
@@ -48,9 +49,14 @@ def split_row(line: str) -> list[str]:
     return cells
 
 
-def iter_tables(text: str):
-    """(header cells, data rows) of every pipe table."""
-    lines = text.splitlines()
+def _pipe_tables(text: str):
+    """(position, header cells, data rows) of every pipe table."""
+    lines = text.splitlines(keepends=True)
+    starts, pos = [], 0
+    for line in lines:
+        starts.append(pos)
+        pos += len(line)
+    lines = [line.rstrip("\r\n") for line in lines]
     i = 0
     while i < len(lines):
         if lines[i].lstrip().startswith("|") and i + 1 < len(lines) \
@@ -59,10 +65,68 @@ def iter_tables(text: str):
             while j < len(lines) and lines[j].lstrip().startswith("|"):
                 rows.append(split_row(lines[j]))
                 j += 1
-            yield header, rows
+            yield starts[i], header, rows
             i = j
         else:
             i += 1
+
+
+class _HtmlTable(HTMLParser):
+    """Rows of one HTML table (the outermost; a table nested in a cell only adds its text to that cell). A cell
+    spanning several columns is followed by empty cells, so a two-column field table keeps two columns."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.rows: list[list[str]] = []
+        self.depth, self.cell, self.span = 0, None, 1
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "table":
+            self.depth += 1
+        elif self.depth == 1 and tag == "tr":
+            self.rows.append([])
+        elif self.depth == 1 and tag in ("td", "th") and self.rows:
+            self.cell, span = [], dict(attrs).get("colspan") or "1"
+            self.span = int(span) if span.isdigit() else 1
+        elif tag == "br" and self.cell is not None:
+            self.cell.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag == "table":
+            self.depth -= 1
+        elif self.depth == 1 and tag in ("td", "th") and self.cell is not None:
+            self.rows[-1] += [" ".join("".join(self.cell).split())] + [""] * (self.span - 1)
+            self.cell = None
+
+    def handle_data(self, data):
+        if self.cell is not None:
+            self.cell.append(data)
+
+
+def _html_tables(text: str):
+    """(position, header cells, data rows) of every HTML table: Word documents converted to Markdown keep tables
+    with merged cells as HTML (项目信息 / docconv, pandoc), and a company SRS has its requirement tables so."""
+    for m in re.finditer(r"<table\b.*?</table\s*>", text, flags=re.I | re.S):
+        chunk, opened = m.group(0), m.group(0).lower().count("<table")
+        end = m.end()
+        while opened > chunk.lower().count("</table"):         # nested tables: extend to the matching end
+            nxt = re.search(r"</table\s*>", text[end:], flags=re.I)
+            if not nxt:
+                break
+            chunk += text[end:end + nxt.end()]
+            end += nxt.end()
+        parser = _HtmlTable()
+        parser.feed(chunk)
+        rows = [r for r in parser.rows if any(c for c in r)]
+        if rows:
+            yield m.start(), rows[0], rows[1:]
+
+
+def iter_tables(text: str):
+    """(header cells, data rows) of every table, pipe or HTML, in document order."""
+    found = list(_pipe_tables(text)) + list(_html_tables(text))
+    for _, header, rows in sorted(found, key=lambda t: t[0]):
+        yield header, rows
 
 
 def plain(cell: str) -> str:

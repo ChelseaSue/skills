@@ -160,7 +160,7 @@ python scripts/apply_case_text.py --cases cases.json --text case_text.json
 
 - 在原模块工作区使用同一个 `cases.json`。首次升级前备份已发布版。此文件同时保存活动用例和停用记录 `retired`，与 `case_text.json` 一起保留。历史中已遗失的停用号不能从当前文件还原，必要时从受控基线核实后将 `id_prefix.start` 设到历史最高号之后。
 - 以 Unit ID 和编号路径识别已有用例。无 ID 的源码模式使用函数名。已停用编号不再分配。新用例为 draft，首次导入无指纹的存量用例、设计变动或构建定义变化时标 stale。步骤和预期必须依据详设、边界和异常路径独立推导，不能为通过测试照抄实现结果。
-- 对 stale 条目按函数和具体路径填写 `case_text.json`，逐条复核后在路径项内写 `steps`、`expected` 以及 `reviewed_fingerprint`（值取对应 case 的 fingerprint）。通配项不能代替复核。若有历史同名路径恢复为新用例，重新核对其编号和文本。
+- 对 stale 条目按函数和具体路径填写 `case_text.json`，逐条复核：路径项内的 `steps`、`expected` 仍然对应当前设计（需要时改写），再运行 `apply_case_text.py ... --confirm <用例ID>`（全部核对过时用 `--confirm all`），脚本把当前指纹写进该路径项的 `reviewed_fingerprint`，不要手工抄指纹。通配项 `*` 不能代替复核。若有历史同名路径恢复为新用例，重新核对其编号和文本。
 - 对账修改路径或新增用例后，再次按状态复核、运行 apply_case_text.py、重跑测试并采集本轮结果，最后才出报告。若模型或宏变化，先重新生成，不沿用旧证据。注释仅证明声明对应关系，实测路径须有独立的逐用例测量记录，整体覆盖率取自本轮覆盖工具。
 
 ### 第 3 步 — 静态验证（SWE.4-A04）
@@ -387,7 +387,7 @@ python scripts/self_check.py --cases cases.json --model swdd_model.json \
 **适用**：软件研发工作台「验证 → 软件单元测试」的任务（UT-xxx）按模块调用本 skill，每个模块跑一次。
 调用方给出任务文件（路径写在提示里），字段：
 - `module`：`name` 模块名，`source` 源码目录；`swdd`：该模块的 SWDD（必有，工作台不允许没有 SWDD 的模块提交）；
-- `workspace`：模块的工作区（默认 `<工程>/aspice/swe.4 下的模块目录`）；`output_dir`：写进 `ut_spec.json` 的 `output_dir`（相对工程根目录）；
+- `workspace`：模块的工作区（默认 `<工程>/aspice/swe.4/<模块>/`）；`output_dir`：写进 `ut_spec.json` 的 `output_dir`（相对工程根目录）；
 - `existing_spec`：工作区里已有 `ut_spec.json` 时为 true；
 - `asil`、`coverage_targets`（0～1）：新建 `ut_spec.json` 时使用；`strategy`：《软件单元验证策略》（231），给了就从中读取 ASIL 和覆盖目标；
 - `build_command`：工程编译命令（取 `include_dirs` / `defines` 用，为空时从工程文件推断）；

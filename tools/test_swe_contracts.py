@@ -48,6 +48,28 @@ class Contract(unittest.TestCase):
                 self.assertNotIn("100%", message)
             self.assertEqual((self.path / "a.md").read_text("utf8"), design)
 
+    def test_word_converted_srs_with_html_tables(self):
+        """A Word SRS converted to Markdown keeps tables with merged cells as HTML (docconv / pandoc). Both the
+        two-column field table and the one-row-per-requirement table count as definitions; a mention outside a
+        table does not."""
+        field = (f'<table><tr><th colspan="2">需求表</th></tr><tr><td>需求ID</td><td>{REQ}</td></tr>'
+                 "<tr><td>标题</td><td>按键<br/>消抖</td></tr></table>")
+        rows = (f'<table><tr><td>需求ID</td><td>标题</td></tr><tr><td>{REQ}</td><td>按键消抖</td></tr>'
+                f'<tr><td colspan="2">说明</td></tr></table>')
+        for source, good in ((field, True), (rows, True), (f"正文提到 {REQ}", False)):
+            self.write("s.md", "# SRS\n" + source + "\n")
+            self.write("a.md", SAD)
+            r = json.loads(self.call("sad-generator", "trace_check", "--srs", "s.md", "--sad", "a.md",
+                                     "--reverse", "--json", ok=good))
+            self.assertEqual((r["srs_requirements"], r["coverage_rate"]), (1, 100.0) if good else (0, None))
+        import runpy
+        tc = runpy.run_path(str(BASE / "sad-generator/scripts/trace_common.py"))
+        reqs = tc["parse_requirements"](field)
+        self.assertEqual([(q.id, q.title) for q in reqs], [(REQ, "按键 消抖")])
+        for skill in ("srs-generator", "swdd-generator", "code-generator"):     # the copies stay the same
+            self.assertEqual((BASE / skill / "scripts/trace_common.py").read_bytes(),
+                             (BASE / "sad-generator/scripts/trace_common.py").read_bytes(), skill)
+
     def test_unit_ids(self):
         def table(rows):
             return "| Unit ID | Unit Name |\n|---|---|\n" + "".join(
@@ -121,6 +143,24 @@ class Contract(unittest.TestCase):
         self.assertIn("configuration changed", error)
 
 
+    def test_legacy_cases_are_confirmed_by_command(self):
+        """cases.json without fingerprints (written before the registry): every case is stale once; a reviewer
+        confirms the path text with --confirm instead of copying fingerprints, and a "*" default cannot."""
+        self.write("cases.json", {"cases": [dict(unit_name="B", unit_id="U_B", case_id="SUT-00010",
+                                                 case_name="B.001", covers_branches=[])]})
+        b = self.generate("B")[0]
+        self.assertEqual((b["case_id"], b["text_status"]), ("SUT-00010", "stale"))
+        args = ("swuv", "apply_case_text", "--cases", "cases.json", "--text", "text.json")
+        self.write("text.json", {"B": {"*": {"steps": "call", "expected": "20"}}})
+        self.assertIn("has no path text to confirm", self.call(*args, "--confirm", "all", ok=False))
+        self.write("text.json", {"B": {"whole": {"steps": "call", "expected": "20"}}})
+        self.assertIn("--confirm SUT-00010", self.call(*args, ok=False))
+        self.call(*args, "--confirm", "SUT-00010")
+        saved = json.loads((self.path / "text.json").read_text("utf8"))["B"]["whole"]
+        self.assertEqual(saved["reviewed_fingerprint"], b["fingerprint"])
+        self.assertEqual(json.loads((self.path / "cases.json").read_text("utf8"))["cases"][0]["text_status"],
+                         "filled")
+
     def test_retired_id_and_export(self):
         def table(num):
             return "| Unit ID | Unit Name |\n|---|---|\n| A_unit_01 | A |\n" + (
@@ -185,6 +225,21 @@ D -->|"2) N"| No["return 0"]
             self.assertTrue(trace)
             self.assertEqual(all(trace), good)
             self.assertTrue(any(x["area"] == "E-MISRA" and not x["pass"] and "违规" not in x["item"] for x in auto))
+
+    def test_misra_without_cppcheck_is_not_run_not_failed(self):
+        """No cppcheck on the machine: the MISRA item is 未运行 (to be checked by hand), not a failure; a tool that
+        ran and broke still fails (test_code_gate)."""
+        import os
+        self.write("layers.json", {"layers": ["Service"], "file_prefix": {}, "path_map": {"src": "Service"}})
+        (self.path / "src").mkdir()
+        self.write("src/Foo.c", "int f(void){return 1;}")
+        env = {**os.environ, "PATH": str(Path(sys.executable).parent)}        # no cppcheck, no gcc
+        r = subprocess.run([sys.executable, "-B", "-X", "utf8", BASE / "code-generator/scripts/conformance_check.py",
+                            "--root", ".", "--layers", "layers.json", "--json"], cwd=self.path, env=env,
+                           encoding="utf8", capture_output=True, timeout=60)
+        misra = next(x for x in json.loads(r.stdout)["auto"] if x["area"] == "E-MISRA")
+        self.assertIsNone(misra["pass"], misra)
+        self.assertIn("未运行", misra["item"])
 
     @unittest.skipUnless(shutil.which("cppcheck"), "cppcheck unavailable")
     def test_cppcheck_outcomes(self):
