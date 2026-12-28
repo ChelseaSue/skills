@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """SRS -> 软件需求追溯矩阵 (AU-QR-R&D-056 template, .xlsx).
 
-Reads the SRS Markdown only (never the system requirement document again: the SRS already records every link):
-- each software requirement (需求ID, 标题), its 覆盖需求 field (system requirement IDs) and its 覆盖系统架构 field;
-- the appendix tables that list every system requirement / system architecture element:
+Reads the SRS Markdown and the 追溯清单 kept beside it (<SRS>_追溯清单.md), never the system requirement document again:
+- each software requirement (需求ID, 标题) and its 覆盖需求 field (system requirement IDs) from the SRS, its
+  覆盖系统架构 from the 追溯清单 (the document's requirement table has the template's fields only);
+- the 追溯清单's tables that list every system requirement / system architecture element (an older SRS has them in an
+  appendix, which is read when it is there):
     | 系统需求 ID | 系统需求名称 | 软件需求 | 状态 |      (状态 🔩 / 软件不适用: listed, not counted)
     | 系统架构 ID | 系统架构名称 | 软件需求 | 状态 |      (only when a system architecture was given)
   Those tables are the full list; an ID in a 覆盖需求 field that the list does not have is reported.
@@ -89,6 +91,32 @@ def pending_of(reqs) -> set[str]:
     return {r.id for r in reqs if TBD.search(field_of(r, r"^(描述|description)") + field_of(r, r"^(验证标准|verification)"))}
 
 
+def trace_list_of(srs: Path) -> Path | None:
+    """The 追溯清单 kept next to an SRS (<SRS>_追溯清单.md): what the matrix needs and the document does not show."""
+    p = srs.with_name(srs.stem + "_追溯清单.md")
+    return p if p.is_file() else None
+
+
+def merge_trace_list(reqs, text: str) -> list[str]:
+    """Add the 追溯清单's 覆盖系统架构 to the SRS's requirements; returns what the two files disagree on."""
+    listed = {r.id: r for r in parse_requirements(text)}
+    out = []
+    for r in reqs:
+        o = listed.pop(r.id, None)
+        if o is None:
+            out.append(f"{r.id} 不在追溯清单里")
+            continue
+        for key, val in o.fields.items():
+            if re.match(r"覆盖需求", key):
+                mine = field_of(r, r"^(覆盖需求|covered)")
+                if plain(mine) and re.sub(r"\W", "", plain(mine)) != re.sub(r"\W", "", plain(val)):
+                    out.append(f"{r.id} 的「覆盖需求」与追溯清单不一致：SRS 为 {plain(mine)}，清单为 {plain(val)}")
+            if not any(k == key or k.startswith(key) for k in r.fields):
+                r.fields[key] = val
+    out += [f"追溯清单里的 {i} 在 SRS 里没有" for i in listed]
+    return out
+
+
 def build(srs: Path, template: Path, out: Path, project: str = "", version: str = "", subtitle: str = "",
           reset_history: bool = False) -> dict:
     import openpyxl
@@ -96,13 +124,19 @@ def build(srs: Path, template: Path, out: Path, project: str = "", version: str 
     reqs = parse_requirements(text)
     title, doc_version = doc_identity(text)
     pending = pending_of(reqs)
+    side, side_notes = trace_list_of(srs), []
+    if side and not parse_list(text, "系统需求"):     # the lists live beside the document, not in an appendix
+        side_text = side.read_text(encoding="utf-8")
+        side_notes = merge_trace_list(reqs, side_text)
+        text = side_text
     sys_list, arch_list = parse_list(text, "系统需求"), parse_list(text, "系统架构")
-    result = {"xlsx": out.as_posix(), "software_requirements": len(reqs), "warnings": []}
+    result = {"xlsx": out.as_posix(), "software_requirements": len(reqs), "warnings": side_notes}
     if not reqs:
         result["error"] = "SRS 里没有找到需求表（需要「需求ID」字段）"
         return result
     if not sys_list:
-        result["error"] = "SRS 附录没有系统需求清单（表头第一列为「系统需求 ID」）"
+        result["error"] = ("没有系统需求清单（表头第一列为「系统需求 ID」）：应在 SRS 旁边的 "
+                           f"{srs.stem}_追溯清单.md 里（旧文档在附录里）")
         return result
     out.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(template, out)

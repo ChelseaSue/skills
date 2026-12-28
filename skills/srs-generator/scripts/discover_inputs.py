@@ -94,7 +94,7 @@ def main():
         if any(seg.startswith(".") for seg in dirpath.split(os.sep)):
             continue
         for f in files:
-            if f.startswith("~$") or os.path.splitext(f)[1].lower() not in DOC_EXTS:
+            if f.startswith("~$") or f.endswith("_追溯清单.md") or os.path.splitext(f)[1].lower() not in DOC_EXTS:
                 continue
             full = os.path.join(dirpath, f)
             cat = classify(full)
