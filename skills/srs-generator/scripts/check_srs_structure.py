@@ -16,6 +16,8 @@ import argparse
 import json
 import re
 import sys
+import zipfile
+from html import unescape
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -41,7 +43,117 @@ def tables_of(lines: list[str]):
         i += 1
 
 
-def check(text: str, spec: dict) -> dict:
+def interface_figure(sec: dict, folder: Path | None):
+    """(texts, {(from, to)} or None) of the interface figure: a PlantUML block, or the .vsdx beside the PNG shown.
+    A Visio drawing gives its texts only, not what its lines connect. None: no readable figure."""
+    body = "\n".join(sec["lines"])
+    m = re.search(r"```\s*plantuml(.*?)```", body, re.S)
+    if m:
+        src = m.group(1)
+        names = {a: re.sub(r"\\n|\s+", "", t) for t, a in re.findall(r'"([^"]+)"\s+as\s+(\w+)', src)}
+        pairs = set()
+        for a, arrow, b in re.findall(r"^\s*(\w+)\s+(<?-[\w\[\]#,-]*->?|<-[\w\[\]#,-]*-)\s+(\w+)", src, re.M):
+            x, y = names.get(a, a), names.get(b, b)
+            pairs |= ({(x, y)} if arrow.endswith(">") else set()) | ({(y, x)} if arrow.startswith("<") else set())
+        return src.replace("\\n", " "), pairs
+    for link in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", body):
+        f = (folder / link).with_suffix(".vsdx") if folder else None
+        if f and f.is_file():
+            with zipfile.ZipFile(f) as z:
+                xml = "\n".join(z.read(n).decode("utf-8") for n in z.namelist()
+                                if re.fullmatch(r"visio/pages/page\d+\.xml", n))
+            return "\n".join(unescape(re.sub(r"<[^>]+>", "", x)) for x in re.findall(r"<Text[^>]*>(.*?)</Text>", xml, re.S)), None
+    return None
+
+
+def figure_hints(secs: list[dict], feats: dict, links: dict, folder: Path | None) -> list[str]:
+    """The interface figure against the input / output tables: features, pins, message IDs, and (PlantUML) the lines."""
+    sec = next((s for s in secs if s["key"] == "feature_if"), None)
+    rows = [r for f in feats.values() for r in f["rows"]]
+    if not sec or not rows:
+        return []
+    fig = interface_figure(sec, folder)
+    if fig is None:
+        return ["功能间接口图没有可读的图源（PlantUML 代码块，或与 PNG 同名、同目录的 .vsdx），与输入输出表的对应关系要人工逐项核对"]
+    text, pairs = fig
+    flat, hints = re.sub(r"\s+", "", text), []
+    word = lambda x, t: re.search(rf"(?<![A-Za-z0-9_]){re.escape(x)}(?![A-Za-z0-9_])", t)  # noqa: E731
+    pins = {r[0].strip() for r in rows if "HW" in (r[-2].strip(), r[-1].strip())}
+    ids = {x.upper() for r in rows for c in r[-2:] if re.match(r"\s*(CAN|LIN|UART)\b", c) for x in re.findall(r"0x[0-9A-Fa-f]+", c)}
+
+    def shown(pin):
+        parts = re.findall(r"[A-Za-z]\w*_\w+", pin)
+        return all(word(p, text) for p in parts) if parts else re.sub(r"\s+|（.*?）", "", pin) in flat
+
+    lost = {"功能": sorted(n for n in feats if n not in flat), "引脚 / 通道": sorted(p for p in pins if not shown(p)),
+            "报文": sorted(i for i in ids if not word(i, text.upper()))}
+    for k, v in lost.items():
+        if v:
+            hints.append(f"输入输出表里有、功能间接口图上没有的{k}：" + "、".join(v))
+    cells = "\n".join(" ".join(r) for r in rows)
+    extra = sorted({x for x in re.findall(r"(?<!\w)[A-Z][A-Za-z0-9]*_\w+", text) if not word(x, cells)}
+                   | {x for x in re.findall(r"(?<!\w)0x[0-9A-Fa-f]{2,3}(?!\w)", text) if x.upper() not in ids})
+    if extra:
+        hints.append("功能间接口图上有、输入输出表里没有的引脚、信号或报文：" + "、".join(extra))
+    want = {(a, b) for a, b, _ in links}
+    if pairs is None:
+        if want:
+            hints.append(f"功能间接口图是 Visio 图，脚本只核对文字；{len(want)} 对功能间接口的连线和方向要对照输入输出表人工核对")
+    else:
+        drawn = {(re.sub("^功能", "", a), re.sub("^功能", "", b)) for a, b in pairs}
+        miss = sorted(want - drawn)
+        more = sorted(p for p in drawn - want if p[0] in feats and p[1] in feats and want
+                      and not any("通信" in x for x in p))
+        if miss:
+            hints.append("输入输出表里有、功能间接口图上没有的连线：" + "、".join(f"{a} → {b}" for a, b in miss))
+        if more:
+            hints.append("功能间接口图上有、输入输出表里没有的连线：" + "、".join(f"{a} → {b}" for a, b in more))
+    return hints
+
+
+def io_hints(secs: list[dict], folder: Path | None = None) -> list[str]:
+    """What the input / output tables may lack: an interface only one of its two features lists, and a signal the
+    requirements of a feature name that only other features list. Hints to confirm, not differences."""
+    feats, name = {}, None
+    for s in secs:
+        if s["key"] == "f_context":
+            name = None
+        idx = secs.index(s)
+        if s["key"] in PARTS and name is None:
+            up = next((p for p in reversed(secs[:idx]) if p["level"] == s["level"] - 1), None)
+            name = re.sub(r"^功能|Feature.*$|\s+", "", up["title"]) if up else None
+        if s["key"] not in PARTS or not name:
+            continue
+        f = feats.setdefault(name, {"rows": [], "text": ""})
+        for header, rows in tables_of(s["lines"]):
+            if s["key"] == "f_io" and len(header) >= 4:
+                f["rows"] += rows
+            elif s["key"] == "f_req" and is_requirement(header, rows):
+                f["text"] += "\n".join(r[1] for r in rows if len(r) > 1 and field_concept(r[0]) == "description") + "\n"
+    links, listed, hints = {}, {}, []
+    for n, f in feats.items():
+        listed[n] = {x for r in f["rows"] if "signal" in r[1].lower()
+                     for x in re.findall(r"[A-Za-z]\w*[A-Za-z0-9](?!\w)", r[0]) if len(x) > 6}
+        for r in f["rows"]:
+            src = re.sub(r"^功能", "", r[-2].strip())
+            for d in (re.sub(r"^功能", "", x.strip()) for x in r[-1].split(" / ")):
+                if src in feats and d in feats and src != d:
+                    links.setdefault((src, d, r[0].strip()), set()).add(n)
+    for (a, b, x), sides in links.items():
+        if len(sides) == 1:
+            hints.append(f"功能间接口「{x}」（{a} → {b}）只在「{next(iter(sides))}」的输入输出表里，另一侧没有")
+    known = set().union(*listed.values()) if listed else set()
+    for n, f in feats.items():
+        cells = "\n".join(" ".join(r) for r in f["rows"])
+        wild = [w[:-1] for w in re.findall(r"\w+_\*", cells)]
+        lost = sorted(x for x in known if re.search(rf"(?<!\w){re.escape(x)}(?!\w)", f["text"])
+                      and not re.search(rf"(?<!\w){re.escape(x)}(?!\w)", cells) and not any(x.startswith(w) for w in wild))
+        if lost and f["rows"]:
+            hints.append(f"「{n}」的需求提到、输入输出表没有列的信号：" + "、".join(lost))
+    return hints + figure_hints(secs, feats, links, folder)
+
+
+def check(text: str, spec: dict, folder: Path | None = None) -> dict:
     """{"errors": [...], "notes": [...]}"""
     errors, notes = [], []
     _, body = split_history(split_title(text)[1])
@@ -183,7 +295,7 @@ def check(text: str, spec: dict) -> dict:
     n = len(re.findall(r"^```\s*mermaid", text, re.M))
     if n:
         errors.append(f"有 {n} 张图用 mermaid，应改用 plantuml")
-    return {"errors": errors, "notes": notes, "requirements": n_req}
+    return {"errors": errors, "notes": notes, "hints": io_hints(secs, folder), "requirements": n_req}
 
 
 def main(argv=None) -> int:
@@ -194,7 +306,7 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     try:
         spec = load(a.template)
-        res = check(a.srs.read_text(encoding="utf-8"), spec)
+        res = check(a.srs.read_text(encoding="utf-8"), spec, a.srs.parent)
     except SpecError as e:
         print(f"不能对照：{e}", file=sys.stderr)
         return 3
@@ -206,6 +318,8 @@ def main(argv=None) -> int:
             print(f"  ✗ {e}")
         for x in res["notes"]:
             print(f"  · {x}")
+        for x in res["hints"]:
+            print(f"  ? 待确认：{x}")
     return 1 if res["errors"] else 0
 
 
