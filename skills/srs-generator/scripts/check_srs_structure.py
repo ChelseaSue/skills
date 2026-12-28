@@ -22,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from docx_builder import parse_table_block, split_history, split_title  # noqa: E402
+from trace_common import split_cover  # noqa: E402
 from template_spec import (SpecError, _md_features, _norm_row, feature_range, feature_titles, field_concept,  # noqa: E402
                            find_table, is_requirement, load, norm, parse_md, requirement_table, similar)
 
@@ -241,16 +242,18 @@ def check(text: str, spec: dict, folder: Path | None = None) -> dict:
     lost_fields: dict[str, int] = {}
     n_req = 0
     title_of = {norm(s["title"]): s for s in tpl}
-    wrong_cover, code_state = [], []
+    wrong_cover, code_state, with_arch, without_arch = [], [], [], []
     for s in secs:
         for header, rows in tables_of(s["lines"]):
             if is_requirement(header, rows):
                 n_req += 1
                 pairs = [r for r in [header] + rows if len(r) > 1]
                 rid = next((r[1].strip() for r in pairs if field_concept(r[0]) == "id"), f"第 {n_req} 条")
-                if any(field_concept(r[0]) == "covered" and "架构" not in r[0] and not r[1].strip().upper().startswith("NA")
-                       and SAFETY_ID.search(r[1]) for r in pairs):
+                covers = [split_cover(r[1]) for r in pairs if field_concept(r[0]) == "covered" and "架构" not in r[0]]
+                if any(not system.upper().startswith("NA") and SAFETY_ID.search(system) for system, _ in covers):
                     wrong_cover.append(rid)
+                if covers:
+                    (with_arch if any(arch for _, arch in covers) else without_arch).append(rid)
                 if any(CODE_STATE.search(r[1]) for r in pairs):
                     code_state.append(rid)
                 if req:
@@ -290,6 +293,8 @@ def check(text: str, spec: dict, folder: Path | None = None) -> dict:
         errors.append(f"需求表缺少模板字段「{x}」（{n} 条需求）")
     if wrong_cover:
         errors.append("「覆盖需求」只写系统需求，不写 TSR / FSR / 安全机制编号：" + "、".join(wrong_cover))
+    if with_arch and without_arch:
+        errors.append("「覆盖需求」有的写了系统架构、有的没写，应统一补上「系统架构：」一行：" + "、".join(without_arch))
     if code_state:
         errors.append("需求里写了代码实现状态（代码未实现 / 待决策），应只写需求本身：" + "、".join(code_state))
     n = len(re.findall(r"^```\s*mermaid", text, re.M))

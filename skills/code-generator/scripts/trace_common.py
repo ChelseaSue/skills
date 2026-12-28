@@ -229,6 +229,23 @@ def field_of(req: Req, pattern: str) -> str:
     return next((v for key, v in req.fields.items() if rx.search(key)), "")
 
 
+COVER_LABEL = re.compile(r"(?:^|(?<=[\s;；,，。|]))(?:覆盖)?(系统需求|系统架构)\s*(?:System\s+(?:Req(?:uirement)?s?|Arch(?:itecture)?))?\s*[:：]\s*", re.I)
+
+
+def split_cover(cell: str) -> tuple[str, str]:
+    """(system requirements, system architecture) of a 覆盖需求 cell. A template with this one trace field holds both,
+    each on its own line: `系统需求：SYS-0001<br>系统架构：FB01, SYS_INT_06`. A cell without the labels is all system
+    requirements, as before."""
+    s = plain(cell)
+    marks = list(COVER_LABEL.finditer(s))
+    if not marks:
+        return s, ""
+    part = {"系统需求": [s[:marks[0].start()]], "系统架构": []}
+    for m, nxt in zip(marks, marks[1:] + [None]):
+        part[m.group(1)].append(s[m.end():nxt.start() if nxt else len(s)])
+    return tuple(" ".join(x.strip(" ;；") for x in part[k] if x.strip(" ;；")) for k in ("系统需求", "系统架构"))
+
+
 def parse_components(text: str) -> list[dict]:
     """[{id, name, impl}] from the table with a 组件ID column and a 实现需求 column."""
     for header, rows in iter_tables(text):

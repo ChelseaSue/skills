@@ -2,8 +2,9 @@
 """SRS -> 软件需求追溯矩阵 (AU-QR-R&D-056 template, .xlsx).
 
 Reads the SRS Markdown and the 追溯清单 kept beside it (<SRS>_追溯清单.md), never the system requirement document again:
-- each software requirement (需求ID, 标题) and its 覆盖需求 field (system requirement IDs) from the SRS, its
-  覆盖系统架构 from the 追溯清单 (the document's requirement table has the template's fields only);
+- each software requirement (需求ID, 标题) and its 覆盖需求 field from the SRS: system requirement IDs and, on a second
+  line of the same cell, system architecture IDs (「系统需求：…<br>系统架构：…」); an SRS without that second line gets its
+  覆盖系统架构 from the 追溯清单;
 - the 追溯清单's tables that list every system requirement / system architecture element (an older SRS has them in an
   appendix, which is read when it is there):
     | 系统需求 ID | 系统需求名称 | 软件需求 | 状态 |      (状态 🔩 / 软件不适用: listed, not counted)
@@ -29,7 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from trace_common import (TBD, Row, add_revision, clear_revisions, col, coverage, field_of, fill_cover,  # noqa: E402
-                          fill_sheet, find_ids, find_sheet, first_id, iter_tables, parse_requirements, plain)
+                          fill_sheet, find_ids, find_sheet, first_id, iter_tables, parse_requirements, plain, split_cover)
 
 NA = re.compile(r"🔩|不适用|not applicable", re.I)
 NO_SOURCE = re.compile(r"^NA\s*[（(]", re.I)          # 「NA（<为什么没有上游来源>）」 in a cover field
@@ -97,9 +98,25 @@ def trace_list_of(srs: Path) -> Path | None:
     return p if p.is_file() else None
 
 
+def split_cover_fields(reqs) -> None:
+    """「覆盖需求」 may hold 系统需求 and 系统架构 on two lines: give each its own field."""
+    for r in reqs:
+        key = next((k for k in r.fields if re.match(r"覆盖需求|covered\s*req", k, re.I)), None)
+        if key is None:
+            continue
+        system, arch = split_cover(r.fields[key])
+        if arch:
+            r.fields[key] = system
+            r.fields.setdefault("覆盖系统架构", arch)
+
+
 def merge_trace_list(reqs, text: str) -> list[str]:
-    """Add the 追溯清单's 覆盖系统架构 to the SRS's requirements; returns what the two files disagree on."""
+    """Complete the SRS's requirements from the 追溯清单 (覆盖系统架构 when the document does not show it); returns
+    what the two files disagree on."""
+    split_cover_fields(reqs)
     listed = {r.id: r for r in parse_requirements(text)}
+    split_cover_fields(listed.values())
+    shows_arch = any(plain(field_of(r, r"系统架构")) for r in reqs)
     out = []
     for r in reqs:
         o = listed.pop(r.id, None)
@@ -111,6 +128,10 @@ def merge_trace_list(reqs, text: str) -> list[str]:
                 mine = field_of(r, r"^(覆盖需求|covered)")
                 if plain(mine) and re.sub(r"\W", "", plain(mine)) != re.sub(r"\W", "", plain(val)):
                     out.append(f"{r.id} 的「覆盖需求」与追溯清单不一致：SRS 为 {plain(mine)}，清单为 {plain(val)}")
+            if shows_arch and re.match(r"覆盖系统架构", key):
+                mine = plain(field_of(r, r"系统架构"))
+                if re.sub(r"\W", "", mine) != re.sub(r"\W", "", plain(val)):
+                    out.append(f"{r.id} 的系统架构与追溯清单不一致：SRS 为 {mine or '空'}，清单为 {plain(val) or '空'}")
             if not any(k == key or k.startswith(key) for k in r.fields):
                 r.fields[key] = val
     out += [f"追溯清单里的 {i} 在 SRS 里没有" for i in listed]
@@ -124,6 +145,7 @@ def build(srs: Path, template: Path, out: Path, project: str = "", version: str 
     reqs = parse_requirements(text)
     title, doc_version = doc_identity(text)
     pending = pending_of(reqs)
+    split_cover_fields(reqs)
     side, side_notes = trace_list_of(srs), []
     if side and not parse_list(text, "系统需求"):     # the lists live beside the document, not in an appendix
         side_text = side.read_text(encoding="utf-8")
