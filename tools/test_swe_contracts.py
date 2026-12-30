@@ -1,5 +1,6 @@
 """Regression tests with isolated inputs. No customer work products needed."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -320,6 +321,112 @@ D -->|"2) N"| No["return 0"]
         self.assertEqual(real["status"], "violations")
         self.assertIn("14.4", real["by_rule"])
         self.assertFalse((self.path / "cppcheck-addon-ctu-file-list").exists())
+
+    # ---- swdd-generator/call_graph.py
+    def call_graph(self, sources, *extra, module="src/Mod", ok=True):
+        for name, text in sources.items():
+            (self.path / name).parent.mkdir(parents=True, exist_ok=True)
+            self.write(name, text)
+        self.write("cs.files", "\n".join((self.path / n).as_posix() for n in sources if n.endswith((".c", ".h"))))
+        out = self.call("swdd-generator", "call_graph", "--files", "cs.files", "--db", "cs.out", "--rebuild", "--module", module,
+                        "--root", ".", "--out", "g.json", *extra, ok=ok)
+        if not ok:
+            return out
+        return {f["name"]: f for f in json.loads((self.path / "g.json").read_text("utf8"))["functions"]}
+
+    EWP = ("<project>{}<file><name>$PROJ_DIR$\\src\\Mod\\mod.c</name></file><file><name>$PROJ_DIR$\\src\\app.c</name></file></project>")
+    CONFIG = "<configuration><name>{}</name><option><name>CCDefines</name>{}</option></configuration>"
+
+    @unittest.skipUnless(shutil.which("cscope"), "cscope is not installed")
+    def test_call_graph(self):
+        config = lambda n, *d: self.CONFIG.format(n, "".join(f"<state>{x}</state>" for x in d))  # noqa: E731
+        src = {
+            "app.ewp": self.EWP.format(config("Debug", "FEATURE=1", "LEVEL=1") + config("Release", "FEATURE=1", "LEVEL=2")),
+            "src/Mod/mod.h": "#ifndef MOD_H\n#define MOD_H\n#define OPTION 0\nvoid Mod_Init(void);\nvoid Mod_Off(void);\n"
+                             "void Mod_Level(void);\nvoid Mod_Cb(void);\nvoid Mod_Alias(void);\n#endif\n",
+            "src/Mod/mod.c": '#include "mod.h"\n'
+                             "static void helper(void)\n{\n    if (1) { return; }\n}\n"
+                             "void Mod_Init(void)\n{\n    helper();   /* Mod_Dead(); */\n    LowInit();\n}\n"
+                             "void Mod_Off(void)\n{\n}\n"
+                             "void Mod_Level(void)\n{\n}\n"
+                             "void Mod_Cb(void)\n{\n}\n"
+                             "void Mod_Alias(void)\n{\n}\n"
+                             "void Mod_Dead(void)\n{\n}\n"
+                             "#if (OPTION == 1)\nvoid Mod_Unbuilt(void)\n{\n}\n#endif\n",
+            "src/rte.h": "#define RTE_Alias HAL_Alias\n#define HAL_Alias \\\n    Mod_Alias\n#define Low_Do() LowInit()\n",
+            "src/app.c": '#include "Mod/mod.h"\n#include "rte.h"\n'
+                         "typedef void (*fp)(void);\nstatic const fp kTable[] = {\n    Mod_Cb,\n};\n"
+                         "static void helper(void)\n{\n}\n"
+                         "void LowInit(void)\n{\n}\n"
+                         "int main(void)\n{\n    helper();\n#if defined(FEATURE) && (FEATURE > 0)\n    Mod_Init();\n#else\n    Mod_Dead();\n#endif\n"
+                         "#if 0\n    Mod_Off();\n#endif\n#if (LEVEL == 2)\n    Mod_Level();\n#endif\n"
+                         "    RTE_Alias();\n    kTable[0]();\n    return 0;\n}\n",
+            "src/unused.c": "void Old(void)\n{\n    Mod_Dead();\n}\n",         # not in the project file
+        }
+        g = self.call_graph(src)
+        scope = {n: f["scope"] for n, f in g.items()}
+        self.assertEqual(scope, {"helper": "Internal", "Mod_Init": "External", "Mod_Off": "", "Mod_Level": "", "Mod_Cb": "External",
+                                 "Mod_Alias": "External", "Mod_Dead": "", "Mod_Unbuilt": ""})
+        self.assertEqual({n for n, f in g.items() if f["dead"]}, {"Mod_Off", "Mod_Dead"})
+        self.assertEqual(g["Mod_Unbuilt"]["state"], "inactive")
+        self.assertEqual({n for n, f in g.items() if f["review"]}, {"Mod_Level"})          # Debug and Release differ
+        self.assertIn("LEVEL == 2", g["Mod_Level"]["review"][0])
+        self.assertEqual([c["file"] for c in g["helper"]["callers"]], ["src/Mod/mod.c"])    # not app.c's own helper
+        self.assertEqual(g["Mod_Alias"]["callers"][0]["via"], ["HAL_Alias", "RTE_Alias"])
+        self.assertEqual([x["func"] for x in g["Mod_Cb"]["callers"][0]["used_in"]], ["main"])
+        self.assertEqual([(c["name"], c["outside"]) for c in g["Mod_Init"]["callees"]], [("helper", False), ("LowInit", True)])
+        self.assertEqual({c["state"] for c in g["Mod_Dead"]["callers"]}, {"inactive"})
+
+        # without a project file nothing says what FEATURE is: not guessed; given, it is known
+        (self.path / "app.ewp").unlink()
+        del src["app.ewp"]
+        self.assertEqual(self.call_graph(src)["Mod_Init"]["scope"], "")
+        self.assertEqual(self.call_graph(src, "--define", "FEATURE=1", "--define", "LEVEL=2")["Mod_Level"]["scope"], "External")
+
+    @unittest.skipUnless(shutil.which("cscope"), "cscope is not installed")
+    def test_call_graph_checks_the_document(self):
+        self.call_graph({
+            "src/Mod/mod.c": "static void Step(void)\n{\n}\nvoid Mod_Run(void)\n{\n    Step();\n}\nvoid Mod_Get(void)\n{\n}\n",
+            "src/app.c": "int main(void)\n{\n    Mod_Run();\n    Mod_Get();\n    return 0;\n}\n"}, "--define", "X")
+        doc = ("#### 2.4.1 Static Diagram Picture\n```mermaid\nflowchart LR\n    subgraph A[\"x\"]\n    APP[\"app.c\"]\n    end\n"
+               "    Run[\"Mod_Run\"]\n    Get[\"Mod_Get\"]\n    Step[\"Step\"]\n    APP -->|\"100 ms\"| Run\n    APP --> Get\n    Run --> Step\n```\n"
+               "#### 2.4.2 Component Overview Table\n| Component ID | Unit ID | Unit name | External/Internal Function |\n|---|---|---|---|\n"
+               "| M | M_unit_01 | Mod_Run | External |\n| M | M_unit_02 | Step | Internal |\n| M | M_unit_03 | Mod_Get | External |\n")
+        run = lambda ok: self.call("swdd-generator", "call_graph", "--check", "d.md", "--graph", "g.json", "--json", ok=ok)  # noqa: E731
+        self.write("d.md", doc)
+        r = json.loads(run(True))
+        self.assertEqual((r["errors"], r["hints"]), ([], []))
+        self.write("d.md", doc.replace("Mod_Get | External", "Mod_Get | Internal").replace("    APP --> Get\n", "")
+                   .replace("| M | M_unit_02 | Step | Internal |\n", "| M | M_unit_02 | Gone | Internal |\n").replace("    Run --> Step\n", ""))
+        r = json.loads(run(False))
+        text = "\n".join(r["errors"])
+        self.assertEqual(len(r["errors"]), 4)
+        for part in ("Mod_Get：总览表写 Internal，按源码是 External", "Mod_Get：静态图里没有画出模块外的调用方", "Step：src/Mod/mod.c:1", "Gone：总览表列为单元"):
+            self.assertIn(part, text)
+        self.assertIn("Mod_Run → Step", r["hints"][0])
+
+    def test_call_graph_reads_the_answers_of_both_cscope_versions(self):
+        import io
+        sys.path.insert(0, str(BASE / "swdd-generator/scripts"))
+        try:
+            import call_graph
+        finally:
+            sys.path.pop(0)
+        for end, nothing in ((b"\r\n", b"cscope: 0 lines"), (b"\n", b"Unable to search database")):       # 15.8a, 15.9
+            cs = object.__new__(call_graph.Cscope)
+            cs.db, cs.cache, cs.p = Path("x.out"), {}, type("P", (), {"stdin": io.BytesIO(), "kill": lambda s: None})()
+            cs.p.stdout = io.BytesIO(b">> " + nothing + end + b">> cscope: 1 lines" + end + b"a.c A 4 B();" + end + b">> ")
+            self.assertEqual((cs.ask(0, "NoSuch"), cs.ask(0, "B")), ([], [("a.c", 4)]))
+            with self.assertRaises(call_graph.GraphError):                                # it ended: said, not waited for
+                cs.ask(0, "C")
+
+    def test_call_graph_stops_without_cscope(self):
+        self.write("cs.files", "a.c")
+        r = subprocess.run([sys.executable, "-B", "-X", "utf8", BASE / "swdd-generator/scripts/call_graph.py", "--files", "cs.files",
+                            "--db", "x", "--module", ".", "--out", "g.json", "--json"], cwd=self.path, encoding="utf8",
+                           capture_output=True, env={**os.environ, "PATH": str(self.path)})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("找不到 cscope", json.loads(r.stdout)["error"])
 
     def test_shared_parser(self):
         self.assertEqual(len({(BASE / (n+"-generator") / "scripts/trace_common.py").read_bytes()
