@@ -428,6 +428,33 @@ D -->|"2) N"| No["return 0"]
         self.assertEqual(r.returncode, 2)
         self.assertIn("找不到 cscope", json.loads(r.stdout)["error"])
 
+    def test_source_facts(self):
+        """The compiler of the project, not that of a library it links; what cannot be read is said."""
+        for name, data in {"app.map": "IAR ELF Linker V9.10.2.100/W32 for ARM", "touch.h": "/* Touch library version: v1.2.3 */\n"}.items():
+            self.write(name, data)
+        (self.path / "app.out").write_bytes(b"IAR ANSI C/C++ Compiler V9.10.2.100\0" * 2 + b"IAR ANSI C/C++ Compiler V9.50.1.7\0")
+        (self.path / "touch.a").write_bytes(b"IAR ANSI C/C++ Compiler V9.50.1.7\0")
+        (self.path / "old.doc").write_bytes(b"x")
+        for skill in ("srs-generator", "sad-generator"):
+            got = json.loads(self.call(skill, "source_facts", "--code", ".", "--doc", "old.doc", "--json"))
+            tools = {r["version"]: r["name"] for r in got["tools"]}
+            self.assertEqual(set(tools), {"9.10.2.100", "9.50.1.7"})
+            self.assertIn("只是这个库", tools["9.50.1.7"])
+            self.assertEqual([r["version"] for r in got["libraries"]], ["1.2.3"])
+            self.assertEqual([r["file"] for r in got["unread"]], ["old.doc"])
+
+    def test_tbd_check(self):
+        """A TBD is for what somebody else has to say."""
+        self.write("facts.json", {"tools": [{"name": "IAR C/C++ Compiler for Arm", "version": "9.10.2", "from": "map"}]})
+        bad = ["IAR 编译器版本", "各任务执行时间的实测值", "协议栈的缺陷清单", "数据区是否支持 ECC"]
+        self.write("bad.md", "# 5 设计\n" + "\n".join(f"【TBD-待补充：{x}】" for x in bad))
+        self.write("good.md", "# 5 设计\n【TBD-待补充：故障恢复的判定条件】【TBD-待 HARA：组件的 ASIL】【TBD-待评审：CPU 负载】\n")
+        for skill in ("srs-generator", "sad-generator"):
+            out = json.loads(self.call(skill, "tbd_check", "bad.md", "--facts", "facts.json", "--json", ok=False))
+            self.assertEqual(len(out["errors"]), len(bad), out["errors"])
+            self.call(skill, "tbd_check", "bad.md", "--baseline", "bad.md")       # they were there before
+            self.assertIn("TBD 3 处", self.call(skill, "tbd_check", "good.md"))
+
     def test_shared_parser(self):
         self.assertEqual(len({(BASE / (n+"-generator") / "scripts/trace_common.py").read_bytes()
                               for n in ("sad", "srs", "swdd", "code")}), 1)
