@@ -477,6 +477,129 @@ D -->|"2) N"| No["return 0"]
         self.assertEqual(selected, ["A", "B"])
         self.assertIn("consumer changed", reasons["B"][0])
 
+    SCOPE_SAD = """# 软件架构设计
+
+## 7.2.3 组件定义
+
+| 组件ID | 组件名 | 层 | 实现需求 |
+|---|---|---|---|
+| AB-SWAD-P1-APP-00001 | 应用 `app` | 应用层 | AB-SWRD-P1-APP-00001 |
+| AB-SWAD-P1-SPI-00001 | 总线驱动 `spi` | MCAL层 | AB-SWRD-P1-SPI-00001 |
+| AB-SWAD-P1-WDG-00001 | 看门狗驱动 `wdg` | MCAL层 | AB-SWRD-P1-WDG-00001 |
+| AB-SWAD-P1-NVM-00001 | 存储管理 `nvm` | 服务层 | AB-SWRD-P1-NVM-00001 |
+| AB-SWAD-P1-STK-00001 | 协议栈 `stk` | 服务层 | AB-SWRD-P1-STK-00001 |
+
+## 8 软件组件 Software Components
+
+### 8.1 应用层
+
+#### 8.1.1 应用 AB-SWAD-P1-APP-00001
+
+| 接口ID | 接口名 | 原型 | 说明 |
+|---|---|---|---|
+| AB-SWAD-P1-APP-00002 | App_Run | `void App_Run(u8 *pu8Data, u8 *pu8Err)` | 周期任务 |
+
+### 8.2 服务层
+
+#### 8.2.1 复用：存储管理 AB-SWAD-P1-NVM-00001
+
+##### 使用的APIs Used APIs
+
+| 接口ID | 接口名 | 原型 | 说明 | 状态Status |
+|---|---|---|---|---|
+| AB-SWAD-P1-NVM-00002 | Nvm_Read | `u8 Nvm_Read(u8 id)` | 读 | 未改变 |
+
+#### 8.2.2 COTS：协议栈 AB-SWAD-P1-STK-00001
+
+##### 使用的APIs Used APIs
+
+| 接口ID | 接口名 | 原型 | 说明 | 状态Status |
+|---|---|---|---|---|
+| AB-SWAD-P1-STK-00002 | Stk_Send | `u8 Stk_Send(u8 id)` | 发送 | 未改变 |
+
+### 8.3 MCAL层
+
+#### 8.3.1 复用：总线驱动 AB-SWAD-P1-SPI-00001
+
+##### 使用的APIs Used APIs
+
+| 接口ID | 接口名 | 原型 | 说明 | 状态Status |
+|---|---|---|---|---|
+| AB-SWAD-P1-SPI-00002 | Spi_Write | `u8 Spi_Write(u8 ch)` | 写 | 未改变 |
+
+#### 8.3.2 复用：看门狗驱动 AB-SWAD-P1-WDG-00001
+
+##### 使用的APIs Used APIs
+
+| 接口ID | 接口名 | 原型 | 说明 | 状态Status |
+|---|---|---|---|---|
+| AB-SWAD-P1-WDG-00002 | Wdg_Trigger | `void Wdg_Trigger(void)` | 喂狗 | 修改 |
+| AB-SWAD-P1-WDG-00003 | Wdg_Reset | `void Wdg_Reset(void)` | 复位 | 未改变 |
+
+##### 新建/修改APIs New/Modified APIs
+
+###### Wdg_Test AB-SWAD-P1-WDG-00004
+
+| 项目 | 内容 |
+|---|---|
+| 接口ID | AB-SWAD-P1-WDG-00004 |
+| 语法Syntax | `void Wdg_Test(void)` |
+| 描述Description | 潜伏故障诊断 |
+"""
+
+    def test_integration_scope_follows_the_architecture(self):
+        """User decision 2026-12-31: BSW / MCAL and bought components that are only configured are stubbed; of the ones
+        the architecture changes only the new and modified interfaces are tested."""
+        self.write("sad.md", self.SCOPE_SAD)
+        cfg = {"project": {"name": "demo"}, "workspace": "ws", "content_language": "zh", "sad": {"path": "sad.md"}}
+
+        def run(*steps, **scope):
+            self.write("p.json", {**cfg, "scope": scope})
+            return [self.call("swit", "swit", s, "--project", "p.json") for s in steps]
+
+        def cases(status="Active"):
+            reg = json.loads((self.path / "ws/cases/cases.json").read_text(encoding="utf8"))["cases"]
+            return {c["anchor_name"]: c for c in reg if c["category"] == "interface" and c["status"] == status}
+        run("ingest", "design", "docs")
+        model = json.loads((self.path / "ws/sad/arch_model.json").read_text(encoding="utf8"))
+        self.assertEqual({c["short"]: c["design"] for c in model["components"]},
+                         {"APP": "", "NVM": "own", "STK": "config", "SPI": "config", "WDG": "changed"})
+        sig = {i["name"]: i["signature"] for i in model["interfaces"]}
+        self.assertIn("u8 *pu8Data, u8 *pu8Err", sig["App_Run"])              # a pointer is no emphasis
+        self.assertEqual(set(cases()), {"App_Run", "Nvm_Read", "Wdg_Trigger", "Wdg_Test"})
+        text = (self.path / "ws/docs/strategy_content.json").read_text(encoding="utf8")
+        for want in ("不在集成测试范围的组件", "外购件，只配置", "AB-SWRD-P1-SPI-00001", "WDG: Wdg_Reset"):
+            self.assertIn(want, text)
+        ids = {k: c["id"] for k, c in cases().items()}
+        # a person leaves one out and takes another in: the SAD is the same, the mode is sad-change all the same
+        run("baseline")
+        self.assertIn("execute", run("status")[0])
+        out = [{"component": "NVM", "reason": "人工排除"}]
+        self.assertIn("sad-change", run("status", components=["APP", "WDG", "SPI"], exclusions=out)[0])
+        reg = self.path / "ws/cases/cases.json"                               # its text was written meanwhile
+        data = json.loads(reg.read_text(encoding="utf8"))
+        for c in data["cases"]:
+            c["text_status"] = "filled"
+        self.write("ws/cases/cases.json", data)
+        run("design", components=["APP", "WDG", "SPI"], exclusions=out)
+        self.assertEqual(set(cases()), {"App_Run", "Spi_Write", "Wdg_Trigger", "Wdg_Test"})
+        self.assertIn("人工排除", cases("Obsolete")["Nvm_Read"]["obsolete_reason"])
+        run("design")                                                         # back in: the same ID and text
+        self.assertEqual({k: c["id"] for k, c in cases().items()}, ids)
+        self.assertEqual(cases()["Nvm_Read"]["text_status"], "filled")
+        self.assertNotIn("obsolete_reason", cases()["Nvm_Read"])
+
+    def test_pointers_stay_in_the_word_document(self):
+        import runpy
+        for skill in ("sad-generator", "srs-generator"):
+            sys.path.insert(0, str(BASE / skill / "scripts"))
+            try:
+                strip = runpy.run_path(str(BASE / skill / "scripts/docx_builder.py"))["strip_inline"]
+            finally:
+                sys.path.pop(0)
+            self.assertEqual(strip("`f(u8 *a, u8 *b)`"), "f(u8 *a, u8 *b)")
+            self.assertEqual(strip("f(u8 *a, u8 *b) **粗** *斜*"), "f(u8 *a, u8 *b) 粗 斜")
+
 
 if __name__ == "__main__":
     unittest.main()
